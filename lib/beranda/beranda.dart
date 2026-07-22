@@ -865,6 +865,8 @@ class _BerandaPageState extends State<BerandaPage> {
       });
       scrollToBottom();
       
+      await _incrementAILimit();
+      
       if (_currentAiSessionId != null) {
         await ApiService.saveAiChatHistory(_currentAiSessionId!, "Sesi Asisten Keuangan", messages);
       }
@@ -2701,32 +2703,49 @@ class _BerandaPageState extends State<BerandaPage> {
   }
 
   Future<bool> _checkAILimit() async {
-    if (_userRole == 'premium') return true;
-
     final prefs = await SharedPreferences.getInstance();
     final today = DateTime.now().toIso8601String().split('T')[0];
-    final lastDate = prefs.getString('ai_free_usage_date');
 
-    int aiUsageCount = prefs.getInt('ai_free_usage_count') ?? 0;
+    if (_userRole == 'premium' || _userRole == 'admin') {
+      final lastDate = prefs.getString('ai_premium_usage_date');
+      int usageCount = prefs.getInt('ai_premium_usage_count') ?? 0;
 
-    if (lastDate != today) {
-      // Reset limit if it's a new day
-      aiUsageCount = 0;
-      await prefs.setString('ai_free_usage_date', today);
-      await prefs.setInt('ai_free_usage_count', 0);
+      if (lastDate != today) {
+        usageCount = 0;
+        await prefs.setString('ai_premium_usage_date', today);
+        await prefs.setInt('ai_premium_usage_count', 0);
+      }
+
+      if (usageCount >= 50) { // Limit FUP Premium 50 request/hari
+        return false;
+      }
+      return true;
+    } else {
+      final lastDate = prefs.getString('ai_free_usage_date');
+      int usageCount = prefs.getInt('ai_free_usage_count') ?? 0;
+
+      if (lastDate != today) {
+        usageCount = 0;
+        await prefs.setString('ai_free_usage_date', today);
+        await prefs.setInt('ai_free_usage_count', 0);
+      }
+
+      if (usageCount >= 5) { // Limit Free 5 request/hari
+        return false;
+      }
+      return true;
     }
-
-    if (aiUsageCount >= 5) {
-      return false; // Limit reached
-    }
-    return true; // Still have quota
   }
 
   Future<void> _incrementAILimit() async {
-    if (_userRole == 'premium') return;
     final prefs = await SharedPreferences.getInstance();
-    int aiUsageCount = prefs.getInt('ai_free_usage_count') ?? 0;
-    await prefs.setInt('ai_free_usage_count', aiUsageCount + 1);
+    if (_userRole == 'premium' || _userRole == 'admin') {
+      int usageCount = prefs.getInt('ai_premium_usage_count') ?? 0;
+      await prefs.setInt('ai_premium_usage_count', usageCount + 1);
+    } else {
+      int usageCount = prefs.getInt('ai_free_usage_count') ?? 0;
+      await prefs.setInt('ai_free_usage_count', usageCount + 1);
+    }
   }
 
   Widget _buildDetailRow(String label, String value, bool isDarkMode) {
@@ -3334,6 +3353,7 @@ class _BerandaPageState extends State<BerandaPage> {
   }
 
   void _showPremiumModal(BuildContext context) {
+    final bool isPremium = _userRole == 'premium' || _userRole == 'admin';
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -3366,12 +3386,16 @@ class _BerandaPageState extends State<BerandaPage> {
                   color: const Color(0xFFF1C40F).withAlpha(30),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.workspace_premium, color: Color(0xFFF1C40F), size: 48),
+                child: Icon(
+                  isPremium ? Icons.info_outline_rounded : Icons.workspace_premium, 
+                  color: const Color(0xFFF1C40F), 
+                  size: 48
+                ),
               ),
               const SizedBox(height: 16),
-              const Text(
-                'Limit AI Harian Tercapai!',
-                style: TextStyle(
+              Text(
+                isPremium ? 'Batas Harian Premium Tercapai!' : 'Limit AI Harian Tercapai!',
+                style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
                   color: Color(0xFF03254C),
@@ -3379,72 +3403,76 @@ class _BerandaPageState extends State<BerandaPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Anda telah menggunakan 5x akses AI gratis hari ini. Upgrade ke Premium untuk akses tanpa batas dan fitur eksklusif lainnya.',
+                isPremium
+                    ? 'Anda telah mencapai batas wajar penggunaan AI Premium (50 request/hari). Silakan coba lagi besok untuk menjaga performa layanan.'
+                    : 'Anda telah menggunakan 5x akses AI gratis hari ini. Upgrade ke Premium untuk akses tanpa batas dan fitur eksklusif lainnya.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
               ),
-              const SizedBox(height: 24),
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF03254C).withAlpha(10),
-                  border: Border.all(color: const Color(0xFF03254C), width: 1.5),
-                  borderRadius: BorderRadius.circular(16),
+              if (!isPremium) ...[
+                const SizedBox(height: 24),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF03254C).withAlpha(10),
+                    border: Border.all(color: const Color(0xFF03254C), width: 1.5),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: const [
+                          Text(
+                            'M-Walletku Premium',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          ),
+                          Text(
+                            'Akses tak terbatas selamanya',
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                        ],
+                      ),
+                      const Text(
+                        'Rp 36.000',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                          color: Color(0xFF03254C),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: const [
-                        Text(
-                          'M-Walletku Premium',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                        ),
-                        Text(
-                          'Akses tak terbatas selamanya',
-                          style: TextStyle(fontSize: 12, color: Colors.grey),
-                        ),
-                      ],
-                    ),
-                    const Text(
-                      'Rp 36.000',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                        color: Color(0xFF03254C),
+                const SizedBox(height: 24),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF03254C),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF03254C),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _upgradeUserToPremium();
+                    },
+                    child: const Text(
+                      'Upgrade Sekarang',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
                     ),
                   ),
-                  onPressed: () {
-                    Navigator.pop(context);
-                    _upgradeUserToPremium();
-                  },
-                  child: const Text(
-                    'Upgrade Sekarang',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-                  ),
                 ),
-              ),
+              ],
               const SizedBox(height: 12),
               TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text(
-                  'Mungkin Nanti',
-                  style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
+                child: Text(
+                  isPremium ? 'Mengerti' : 'Mungkin Nanti',
+                  style: const TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
                 ),
               ),
             ],
