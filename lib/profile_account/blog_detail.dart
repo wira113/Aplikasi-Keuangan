@@ -224,29 +224,30 @@ class _BlogDetailPageState extends State<BlogDetailPage> {
                   ),
                   const SizedBox(height: 4),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        formattedDate,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: metaColor,
-                        ),
-                      ),
-                      Text(
-                        '  •  ',
-                        style: TextStyle(fontSize: 12, color: metaColor),
-                      ),
-                      Text(
-                        categoryName,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? const Color(0xFF3498DB) : const Color(0xFF03254C),
-                        ),
-                      ),
-                      Text(
-                        '  •  ',
-                        style: TextStyle(fontSize: 12, color: metaColor),
+                      Row(
+                        children: [
+                          Text(
+                            formattedDate,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: metaColor,
+                            ),
+                          ),
+                          Text(
+                            '  •  ',
+                            style: TextStyle(fontSize: 12, color: metaColor),
+                          ),
+                          Text(
+                            categoryName,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: isDark ? const Color(0xFF3498DB) : const Color(0xFF03254C),
+                            ),
+                          ),
+                        ],
                       ),
                       Text(
                         '$readTime mnt dibaca',
