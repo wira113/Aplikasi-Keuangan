@@ -100,21 +100,12 @@ class _BlogDetailPageState extends State<BlogDetailPage> {
     final readTime = (wordCount / 150).ceil() < 1 ? 1 : (wordCount / 150).ceil();
 
     // Map Category Badge styling
-    Color badgeBgColor = Colors.purple.withAlpha(20);
-    Color badgeTextColor = Colors.purple;
     String categoryName = 'Tips';
-    
     if (category == 'promo') {
-      badgeBgColor = const Color(0xFF2ECC71).withAlpha(20);
-      badgeTextColor = const Color(0xFF27AE60);
       categoryName = 'Promo & Hadiah';
     } else if (category == 'update') {
-      badgeBgColor = const Color(0xFF3498DB).withAlpha(20);
-      badgeTextColor = const Color(0xFF2980B9);
       categoryName = 'Update';
     } else {
-      badgeBgColor = const Color(0xFF9B59B6).withAlpha(20);
-      badgeTextColor = const Color(0xFF8E44AD);
       categoryName = 'Tips Finansial';
     }
 
@@ -134,237 +125,195 @@ class _BlogDetailPageState extends State<BlogDetailPage> {
       body: CustomScrollView(
         physics: const BouncingScrollPhysics(),
         slivers: [
-          // 1. SLIVER HEADER BAR (MODERN GRAPHIC HEADER / IMAGE)
+          // 1. SLIVER HEADER BAR (GAMBAR DENGAN OVERLAY JUDUL & CATEGORY)
           SliverAppBar(
-            expandedHeight: hasThumbnail ? 280.0 : 90.0,
+            expandedHeight: 320.0,
             pinned: true,
             elevation: 0,
             backgroundColor: isDark ? const Color(0xFF061A33) : const Color(0xFF03254C),
-            leading: Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: CircleAvatar(
-                backgroundColor: Colors.black.withAlpha(80),
-                child: IconButton(
-                  icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ),
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              onPressed: () => Navigator.pop(context),
             ),
+            // Tombol kanan ditiadakan sesuai mockup
+            actions: const [], 
             flexibleSpace: FlexibleSpaceBar(
               collapseMode: CollapseMode.parallax,
-              background: hasThumbnail
-                  ? Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.network(
+              background: Stack(
+                fit: StackFit.expand,
+                children: [
+                  hasThumbnail
+                      ? Image.network(
                           thumbnailUrl!,
                           fit: BoxFit.cover,
                           errorBuilder: (context, error, stackTrace) => Container(
                             color: const Color(0xFF03254C),
                             child: const Icon(Icons.image, color: Colors.white24, size: 80),
                           ),
+                        )
+                      : Container(
+                          color: isDark ? const Color(0xFF061A33) : const Color(0xFF03254C),
                         ),
-                        // Dark scrim overlay for better back-button visibility
-                        Container(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Colors.black.withAlpha(120),
-                                Colors.transparent,
-                                Colors.black.withAlpha(160),
-                              ],
-                              stops: const [0.0, 0.5, 1.0],
-                            ),
+                  // Lapisan gradien gelap agar teks putih di atas gambar mudah dibaca
+                  Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.black.withAlpha(90),
+                          Colors.transparent,
+                          Colors.black.withAlpha(200),
+                        ],
+                        stops: const [0.0, 0.4, 1.0],
+                      ),
+                    ),
+                  ),
+                  // Kategori & Judul Artikel Menimpa Gambar di Bagian Bawah
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: 24,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          categoryName.toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white70,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: ResponsiveHelper.scaledFont(context, 20),
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                            height: 1.35,
                           ),
                         ),
                       ],
-                    )
-                  : Container(
-                      color: isDark ? const Color(0xFF061A33) : const Color(0xFF03254C),
                     ),
+                  ),
+                ],
+              ),
             ),
           ),
 
-          // 2. KONTEN DETAIL ARTIKEL DENGAN EFEK OVERLAY CARD
+          // 2. DETAIL ARTIKEL (Author, Tanggal, dan Teks Utama)
           SliverToBoxAdapter(
-            child: Transform.translate(
-              // Dorong ke atas menumpuk gambar jika ada gambar thumbnail
-              offset: Offset(0, hasThumbnail ? -24.0 : 0.0),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: cardColor,
-                  borderRadius: hasThumbnail
-                      ? const BorderRadius.only(
-                          topLeft: Radius.circular(24),
-                          topRight: Radius.circular(24),
-                        )
-                      : BorderRadius.zero,
-                  boxShadow: hasThumbnail
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withAlpha(20),
-                            blurRadius: 15,
-                            offset: const Offset(0, -5),
-                          )
-                        ]
-                      : null,
-                ),
-                padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Kategori & Metadata Row
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: badgeBgColor,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            categoryName.toUpperCase(),
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: badgeTextColor,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
+            child: Container(
+              color: cardColor,
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Penulis & Tanggal (Tanpa Lingkaran Avatar)
+                  Text(
+                    'M-Walletku Editor',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: textColor,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Text(
+                        formattedDate,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: metaColor,
                         ),
+                      ),
+                      Text(
+                        '  •  ',
+                        style: TextStyle(fontSize: 12, color: metaColor),
+                      ),
+                      Text(
+                        '$readTime mnt baca',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: metaColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Divider(height: 1, color: isDark ? const Color(0xFF1F355A) : Colors.grey.shade200),
+                  const SizedBox(height: 20),
+
+                  // Konten Utama Teks Artikel
+                  Text(
+                    content,
+                    style: TextStyle(
+                      fontSize: ResponsiveHelper.scaledFont(context, 14.5),
+                      height: 1.75,
+                      color: contentTextColor,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                  const SizedBox(height: 36),
+
+                  // Card Tips Finansial
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: isDark
+                            ? [const Color(0xFF0F2B5C), const Color(0xFF08183A)]
+                            : [const Color(0xFFE8F1FC), const Color(0xFFD4E5F9)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: isDark ? const Color(0xFF1F3F7A) : const Color(0xFFB8D3F5),
+                        width: 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Row(
                           children: [
-                            Icon(Icons.menu_book_rounded, color: metaColor, size: 14),
-                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.lightbulb_rounded,
+                              color: isDark ? const Color(0xFFF1C40F) : const Color(0xFFE25822),
+                              size: 24,
+                            ),
+                            const SizedBox(width: 8),
                             Text(
-                              '$readTime mnt baca',
-                              style: TextStyle(color: metaColor, fontSize: 11, fontWeight: FontWeight.w500),
+                              'Tips Finansial Frugal',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: textColor,
+                              ),
                             ),
                           ],
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Judul Utama Artikel
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: ResponsiveHelper.scaledFont(context, 20),
-                        fontWeight: FontWeight.bold,
-                        color: textColor,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Metadata Penulis & Tanggal
-                    Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 12,
-                          backgroundColor: badgeTextColor.withAlpha(30),
-                          child: Icon(Icons.person, color: badgeTextColor, size: 14),
-                        ),
-                        const SizedBox(width: 8),
+                        const SizedBox(height: 10),
                         Text(
-                          'M-Walletku Editor',
+                          'Ingin merdeka finansial lebih cepat? 🚀 Kunci utamanya adalah disiplin. Yuk biasakan mencatat pengeluaran dan pemasukan harian Anda secara rutin di M-Walletku!',
                           style: TextStyle(
                             fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: textColor.withAlpha(180),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '•',
-                          style: TextStyle(color: metaColor, fontSize: 12),
-                        ),
-                        const SizedBox(width: 8),
-                        Icon(Icons.calendar_today_rounded, color: metaColor, size: 12),
-                        const SizedBox(width: 4),
-                        Text(
-                          formattedDate,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: metaColor,
+                            height: 1.5,
+                            color: isDark ? Colors.white70 : Colors.black87,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
-                    Divider(height: 1, color: isDark ? const Color(0xFF1F355A) : Colors.grey.shade200),
-                    const SizedBox(height: 20),
-
-                    // Konten Utama Teks
-                    Text(
-                      content,
-                      style: TextStyle(
-                        fontSize: ResponsiveHelper.scaledFont(context, 14.5),
-                        height: 1.75,
-                        color: contentTextColor,
-                        letterSpacing: 0.2,
-                      ),
-                    ),
-                    const SizedBox(height: 36),
-
-                    // CARD TIPS / CTA FRUGAL PENUTUP
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: isDark
-                              ? [const Color(0xFF0F2B5C), const Color(0xFF08183A)]
-                              : [const Color(0xFFE8F1FC), const Color(0xFFD4E5F9)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: isDark ? const Color(0xFF1F3F7A) : const Color(0xFFB8D3F5),
-                          width: 1,
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.lightbulb_rounded,
-                                color: isDark ? const Color(0xFFF1C40F) : const Color(0xFFE25822),
-                                size: 24,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Tips Finansial Frugal',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold,
-                                  color: textColor,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Ingin merdeka finansial lebih cepat? 🚀 Kunci utamanya adalah disiplin. Yuk biasakan mencatat pengeluaran dan pemasukan harian Anda secara rutin di M-Walletku!',
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.5,
-                              color: isDark ? Colors.white70 : Colors.black87,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
               ),
             ),
           ),
