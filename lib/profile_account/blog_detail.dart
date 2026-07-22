@@ -179,7 +179,7 @@ class _BlogDetailPageState extends State<BlogDetailPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          categoryName.toUpperCase(),
+                          categoryName,
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
@@ -237,7 +237,19 @@ class _BlogDetailPageState extends State<BlogDetailPage> {
                         style: TextStyle(fontSize: 12, color: metaColor),
                       ),
                       Text(
-                        '$readTime mnt baca',
+                        categoryName,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: isDark ? const Color(0xFF3498DB) : const Color(0xFF03254C),
+                        ),
+                      ),
+                      Text(
+                        '  •  ',
+                        style: TextStyle(fontSize: 12, color: metaColor),
+                      ),
+                      Text(
+                        '$readTime mnt dibaca',
                         style: TextStyle(
                           fontSize: 12,
                           color: metaColor,
