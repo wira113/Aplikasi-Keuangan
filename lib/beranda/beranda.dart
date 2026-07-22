@@ -870,11 +870,23 @@ class _BerandaPageState extends State<BerandaPage> {
       }
 
     } catch (e) {
+      final errorMsg = e.toString().toLowerCase();
+      String friendlyMessage = 'Maaf, terjadi kesalahan saat memproses pesan Anda: $e';
+      
+      if (errorMsg.contains('429') || 
+          errorMsg.contains('too many requests') || 
+          errorMsg.contains('exhausted') || 
+          errorMsg.contains('rate limit') ||
+          errorMsg.contains('layanan ai') ||
+          errorMsg.contains('gagal terhubung')) {
+        friendlyMessage = 'Asisten AI sedang sangat sibuk karena terlalu banyak permintaan. Silakan coba lagi dalam 1 menit! 🤖';
+      }
+
       setStateSheet(() {
         messages.removeLast();
         messages.add({
           'sender': 'ai',
-          'text': 'Maaf, terjadi kesalahan saat memproses pesan Anda: $e',
+          'text': friendlyMessage,
         });
       });
       scrollToBottom();
