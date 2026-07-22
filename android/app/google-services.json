@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "301312367062",
+    "project_id": "aplikasi-keuangan-75372",
+    "storage_bucket": "aplikasi-keuangan-75372.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:301312367062:android:fa0131dfdb2d598acbec77",
+        "android_client_info": {
+          "package_name": "com.aplikasi_keuangan"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "301312367062-hp2td95186ll0pbem7b24f48hl7esdre.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aplikasi_keuangan",
+            "certificate_hash": "a5e62c75fee2508dc58ae41bc1c1a369b20c79a3"
+          }
+        },
+        {
+          "client_id": "301312367062-etgbtbjo0mrboqiiqejc2nd2qr22t57d.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDTSD9N6olF1iOym9LW57dKJJLsdYJjfXg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "301312367062-etgbtbjo0mrboqiiqejc2nd2qr22t57d.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

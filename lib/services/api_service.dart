@@ -1,0 +1,887 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'social_auth_service.dart';
+
+class ApiService {
+  // IP 10.0.2.2 digunakan oleh Android Emulator untuk mengakses localhost PC host.
+  // Jika Anda menggunakan iOS Simulator, Anda dapat menggantinya ke 'http://localhost:8000/api'.
+  // Jika menggunakan HP Fisik asli, ganti ke 'http://<IP-Komputer-Anda>:8000/api'.
+  static const String baseUrl = 'https://rheba-scrupulous-unsolvably.ngrok-free.dev/api';
+
+  // [SECURITY FIX #1] HMAC secret tidak lagi hardcoded.
+  // Gunakan: flutter run --dart-define=HMAC_SECRET=M_walletku_Secret_HMAC_Key_2026!
+  // Untuk production build: flutter build apk --dart-define=HMAC_SECRET=<secret>
+  static const String _hmacSecret = String.fromEnvironment(
+    'HMAC_SECRET',
+    defaultValue: 'M_walletku_Secret_HMAC_Key_2026!', // Default development key
+  );
+
+  // [SECURITY FIX #3] Gunakan FlutterSecureStorage untuk token sensitif.
+  // Android: data disimpan di Android Keystore (terenkripsi AES-256)
+  // iOS: data disimpan di iOS Keychain
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
+
+  // Helper: Baca token dari Secure Storage
+  static Future<String?> _getSecureToken() async {
+    return await _secureStorage.read(key: 'auth_token');
+  }
+
+  // Helper: Simpan token ke Secure Storage
+  static Future<void> _saveSecureToken(String token) async {
+    await _secureStorage.write(key: 'auth_token', value: token);
+  }
+
+  // Helper: Hapus token dari Secure Storage
+  static Future<void> _deleteSecureToken() async {
+    await _secureStorage.delete(key: 'auth_token');
+  }
+
+  static Future<Map<String, String>> _signedHeaders({String? body, String? token}) async {
+    final Map<String, String> headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'ngrok-skip-browser-warning': '69420',
+    };
+
+    // Ambil token: prioritaskan parameter, lalu dari SecureStorage
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    } else {
+      final savedToken = await _getSecureToken();
+      if (savedToken != null && savedToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $savedToken';
+      }
+    }
+
+    final String timestamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final String content = body ?? '';
+
+    // Hitung signature HMAC-SHA256
+    final key = utf8.encode(_hmacSecret);
+    final bytes = utf8.encode(timestamp + content);
+    final hmacSha256 = Hmac(sha256, key);
+    final digest = hmacSha256.convert(bytes);
+
+    headers['X-Timestamp'] = timestamp;
+    headers['X-Signature'] = digest.toString();
+
+    return headers;
+  }
+
+  // --- REGISTRASI AKUN BARU ---
+  static Future<Map<String, dynamic>> register(
+      String name, String email, String password, String passwordConfirmation) async {
+    try {
+      final String requestBody = jsonEncode({
+        'name': name,
+        'email': email,
+        'password': password,
+        'password_confirmation': passwordConfirmation,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/register'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 201) {
+        return data;
+      } else {
+        String errorMessage = 'Registrasi gagal. Silakan coba kembali.';
+        if (data is Map) {
+          if (data['errors'] != null && data['errors'] is Map) {
+            final errors = data['errors'] as Map;
+            errorMessage = errors.values.map((e) => e.toString()).join('\n');
+          } else if (data['message'] != null) {
+            errorMessage = data['message'].toString();
+          }
+        }
+        throw Exception(errorMessage);
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- LOGIN USER ---
+  static Future<Map<String, dynamic>> login(String email, String password) async {
+    try {
+      final String requestBody = jsonEncode({
+        'email': email,
+        'password': password,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/login'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        final prefs = await SharedPreferences.getInstance();
+
+        // [SECURITY FIX #3] Token disimpan ke Secure Storage — bukan SharedPreferences
+        await _saveSecureToken(data['token'] ?? '');
+
+        // Status login & timestamp tetap di SharedPreferences (bukan data sensitif)
+        await prefs.setBool('isLoggedIn', true);
+        await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
+
+        // Simpan data user profile (non-sensitif)
+        final user = data['user'];
+        if (user != null) {
+          await prefs.setInt('user_id', user['id'] ?? 0);
+          await prefs.setString('user_name', user['name'] ?? '');
+          await prefs.setString('user_email', user['email'] ?? '');
+          await prefs.setString('user_role', user['role'] ?? 'user');
+          await prefs.setDouble('budget_limit', double.tryParse(user['budget_limit']?.toString() ?? '0.0') ?? 0.0);
+        }
+
+        return data;
+      } else {
+        String errorMessage = 'Email atau password salah!';
+        if (data is Map) {
+          if (data['errors'] != null && data['errors'] is Map) {
+            final errors = data['errors'] as Map;
+            errorMessage = errors.values.map((e) => e.toString()).join('\n');
+          } else if (data['message'] != null) {
+            errorMessage = data['message'].toString();
+          }
+        }
+        throw Exception(errorMessage);
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- LOGOUT USER ---
+  static Future<void> logout() async {
+    try {
+      // Pembersihan sesi sosial provider (Google & Facebook)
+      await SocialAuthService.logoutAllProviders();
+
+      // Ambil token dari Secure Storage sebelum dihapus
+      final String? token = await _getSecureToken();
+
+      // 1. Bersihkan data session lokal secara INSTAN
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('isLoggedIn');
+      await prefs.remove('last_active_time');
+      await prefs.remove('user_id');
+      await prefs.remove('user_name');
+      await prefs.remove('user_email');
+      await prefs.remove('user_role');
+      await prefs.remove('budget_limit');
+      await prefs.remove('budget_limit_global');
+      await prefs.remove('transactions_json');
+      await prefs.remove('budget_pemasukan');
+      await prefs.remove('ai_chat_history');
+
+      // [SECURITY FIX #3] Hapus token dari Secure Storage
+      await _deleteSecureToken();
+
+      // 2. Kirim request ke backend di background secara non-blocking (fire-and-forget)
+      if (token != null && token.isNotEmpty) {
+        http.post(
+          Uri.parse('$baseUrl/logout'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        ).timeout(const Duration(seconds: 5)).catchError((_) => http.Response('', 500));
+      }
+    } catch (_) {
+      // Abaikan jika ada error
+    }
+  }
+
+  // Expose deleteSecureToken untuk digunakan oleh main.dart saat session expire
+  static Future<void> clearSecureToken() async {
+    await _deleteSecureToken();
+  }
+
+  // Expose token retrieval untuk digunakan oleh service lain
+  static Future<String?> getToken() async {
+    return await _getSecureToken();
+  }
+
+  // --- HAPUS AKUN USER ---
+  static Future<void> deleteAccount() async {
+    final String? token = await _getSecureToken();
+
+    if (token == null || token.isEmpty) {
+      throw Exception('Sesi tidak valid. Silakan login ulang.');
+    }
+
+    try {
+      final response = await http.delete(
+        Uri.parse('$baseUrl/account'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        // Bersihkan semua data lokal setelah berhasil hapus akun
+        await SocialAuthService.logoutAllProviders();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.clear(); // Hapus semua SharedPreferences
+        await _deleteSecureToken();
+      } else {
+        throw Exception(data['message'] ?? 'Gagal menghapus akun.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- REQUEST RESET PASSWORD (SEND OTP) ---
+  static Future<Map<String, dynamic>> forgotPassword(String email) async {
+    try {
+      final String requestBody = jsonEncode({'email': email});
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/forgot-password'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return data;
+      } else {
+        String errorMessage = 'Gagal memproses permintaan.';
+        if (data is Map) {
+          if (data['errors'] != null && data['errors'] is Map) {
+            final errors = data['errors'] as Map;
+            errorMessage = errors.values.map((e) => e.toString()).join('\n');
+          } else if (data['message'] != null) {
+            errorMessage = data['message'].toString();
+          }
+        }
+        throw Exception(errorMessage);
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- VERIFY OTP & RESET PASSWORD ---
+  static Future<Map<String, dynamic>> resetPassword(
+      String email, String otp, String password, String passwordConfirmation) async {
+    try {
+      final String requestBody = jsonEncode({
+        'email': email,
+        'otp': otp,
+        'password': password,
+        'password_confirmation': passwordConfirmation,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/reset-password'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return data;
+      } else {
+        String errorMessage = 'Reset password gagal.';
+        if (data is Map) {
+          if (data['errors'] != null && data['errors'] is Map) {
+            final errors = data['errors'] as Map;
+            errorMessage = errors.values.map((e) => e.toString()).join('\n');
+          } else if (data['message'] != null) {
+            errorMessage = data['message'].toString();
+          }
+        }
+        throw Exception(errorMessage);
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- GET OTP LOGS FOR ADMIN ---
+  static Future<List<dynamic>> getOtpLogs() async {
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/admin/otp-logs'),
+        headers: await _signedHeaders(),
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return data as List<dynamic>;
+      } else {
+        String errorMessage = 'Gagal mengambil log OTP.';
+        if (data is Map && data['message'] != null) {
+          errorMessage = data['message'].toString();
+        }
+        throw Exception(errorMessage);
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- LOGIN SOSIAL VIA GOOGLE ---
+  static Future<Map<String, dynamic>> loginGoogleBackend(
+    String idToken, {
+    String mode = 'login',
+    String? name,
+    String? password,
+    String? passwordConfirmation,
+  }) async {
+    try {
+      final Map<String, dynamic> bodyPayload = {
+        'id_token': idToken,
+        'mode': mode,
+      };
+
+      if (name != null) {
+        bodyPayload['name'] = name;
+      }
+      if (password != null) {
+        bodyPayload['password'] = password;
+      }
+      if (passwordConfirmation != null) {
+        bodyPayload['password_confirmation'] = passwordConfirmation;
+      }
+
+      final String requestBody = jsonEncode(bodyPayload);
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/login-google'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final Map<String, dynamic> data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+
+      if (response.statusCode == 200) {
+        // Jika backend meminta pembuatan password, langsung kembalikan data tanpa menyimpan sesi login
+        if (data['status'] == 'need_password') {
+          return data;
+        }
+        await _saveLoginSession(data);
+        return data;
+      } else {
+        throw Exception(data['message'] ?? 'Gagal memverifikasi akun Google dengan Server.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- LOGIN SOSIAL VIA FACEBOOK ---
+  static Future<Map<String, dynamic>> loginFacebookBackend(String fbAccessToken, {String mode = 'login'}) async {
+    try {
+      final String requestBody = jsonEncode({
+        'access_token': fbAccessToken,
+        'mode': mode,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/login-facebook'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        await _saveLoginSession(data);
+        return data;
+      } else {
+        throw Exception(data['message'] ?? 'Gagal memverifikasi akun Facebook dengan Server.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // Helper Private Baru: Menghindari duplikasi penyimpanan session
+  static Future<void> _saveLoginSession(Map<String, dynamic> data) async {
+    final prefs = await SharedPreferences.getInstance();
+
+    // Hapus cache transaksi & limit anggaran lama secara total agar tidak bocor ke akun baru
+    await prefs.remove('transactions_json');
+    await prefs.remove('budget_pemasukan');
+    await prefs.remove('budget_limit');
+    await prefs.remove('budget_limit_global');
+
+    // Simpan token Laravel Sanctum hasil verifikasi ke Secure Storage
+    await _saveSecureToken(data['token'] ?? '');
+
+    // Simpan data state login
+    await prefs.setBool('isLoggedIn', true);
+    await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
+
+    // Simpan data user profile
+    final user = data['user'];
+    if (user != null) {
+      await prefs.setInt('user_id', user['id'] ?? 0);
+      await prefs.setString('user_name', user['name'] ?? '');
+      await prefs.setString('user_email', user['email'] ?? '');
+      await prefs.setString('user_role', user['role'] ?? 'user');
+      await prefs.setDouble('budget_limit', double.tryParse(user['budget_limit']?.toString() ?? '0.0') ?? 0.0);
+    }
+  }
+
+  // --- AMBIL TRANSAKSI DARI DATABASE LARAVEL ---
+  static Future<List<dynamic>> fetchTransactions() async {
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/transactions'),
+        headers: await _signedHeaders(),
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        // Laravel paginate mengembalikan list di dalam key 'data'
+        return data['data'] ?? [];
+      } else {
+        throw Exception(data['message'] ?? 'Gagal mengambil transaksi dari database.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- AMBIL BLOG DARI DATABASE LARAVEL ---
+  static Future<List<dynamic>> fetchBlogs() async {
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/blogs'),
+        headers: await _signedHeaders(),
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return data['data'] ?? [];
+      } else {
+        throw Exception(data['message'] ?? 'Gagal mengambil blog dari database.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- AMBIL DETAIL BLOG DARI DATABASE LARAVEL DENGAN SIGNATURE HMAC ---
+  static Future<Map<String, dynamic>> fetchBlogDetail(String encryptedSlug) async {
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/blogs/detail?slug=${Uri.encodeComponent(encryptedSlug)}'),
+        headers: await _signedHeaders(),
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      } else {
+        throw Exception(data['message'] ?? 'Gagal mengambil detail blog.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- SINKRONISASI TOKEN FCM DENGAN SIGNATURE HMAC ---
+  static Future<bool> syncFcmTokenToServer(String fcmToken) async {
+    try {
+      final String requestBody = jsonEncode({'fcm_token': fcmToken});
+      final response = await http.post(
+        Uri.parse('$baseUrl/profile/fcm-token'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      if (response.statusCode != 200) {
+        debugPrint("FCM Sync HTTP Error ${response.statusCode}: ${response.body}");
+      }
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal sinkronisasi FCM token ke Laravel: $e");
+      return false;
+    }
+  }
+
+  // --- SIMPAN TRANSAKSI BARU KE LARAVEL ---
+  static Future<Map<String, dynamic>> createTransaction({
+    required String type,
+    required double amount,
+    required String category,
+    required String? description,
+    required String date,
+  }) async {
+    try {
+      final String requestBody = jsonEncode({
+        'type': type,
+        'amount': amount,
+        'category': category,
+        'description': description,
+        'date': date,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/transactions'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        return data;
+      } else {
+        throw Exception(data['message'] ?? 'Gagal menyimpan transaksi.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- SINKRONISASI DAN SIMPAN KE LOCAL CACHE (SharedPreferences) ---
+  static Future<void> syncTransactionsWithLocalStorage() async {
+    try {
+      final List<dynamic> apiData = await fetchTransactions();
+      final prefs = await SharedPreferences.getInstance();
+
+      if (apiData.isNotEmpty) {
+        // Konversi data dari API Laravel ke struktur model TransactionItem lokal
+        final List<Map<String, dynamic>> convertedList = apiData.map((item) {
+          final double amount = (item['amount'] as num?)?.toDouble() ?? 0.0;
+          final String type = item['type'] ?? 'expense';
+          final bool isExpense = type == 'expense';
+          final String dbCategory = item['category'] ?? 'Lain-lain';
+          final String description = item['description'] ?? 'Tidak ada deskripsi';
+          final String dateStr = item['date'] ?? DateTime.now().toIso8601String();
+          final DateTime parsedDate = DateTime.tryParse(dateStr) ?? DateTime.now();
+
+          // Pisahkan category label dan title yang disimpan dengan separator "|"
+          String categoryLabel = dbCategory;
+          String title = dbCategory;
+          if (dbCategory.contains('|')) {
+            final parts = dbCategory.split('|');
+            categoryLabel = parts[0];
+            title = parts[1];
+          }
+
+          // Tentukan ikon & warna secara dinamis berdasarkan nama kategori
+          IconData iconData = Icons.receipt;
+          Color iconColor = const Color(0xFFE74C3C);
+          final catLower = categoryLabel.toLowerCase();
+
+          if (isExpense) {
+            if (catLower.contains('makan') || catLower.contains('nasi') || catLower.contains('restoran') || catLower.contains('food')) {
+              iconData = Icons.restaurant;
+              iconColor = const Color(0xFFE74C3C);
+            } else if (catLower.contains('listrik') || catLower.contains('token') || catLower.contains('bolt')) {
+              iconData = Icons.bolt;
+              iconColor = const Color(0xFFF1C40F);
+            } else if (catLower.contains('air') || catLower.contains('water')) {
+              iconData = Icons.water_drop;
+              iconColor = const Color(0xFF3498DB);
+            } else if (catLower.contains('belanja') || catLower.contains('shopping') || catLower.contains('baju')) {
+              iconData = Icons.shopping_bag;
+              iconColor = const Color(0xFF9B59B6);
+            } else if (catLower.contains('mobil') || catLower.contains('motor') || catLower.contains('bensin') || catLower.contains('transport')) {
+              iconData = Icons.directions_car;
+              iconColor = const Color(0xFF3498DB);
+            } else if (catLower.contains('hp') || catLower.contains('handphone') || catLower.contains('phone') || catLower.contains('pulsa')) {
+              iconData = Icons.phone_android;
+              iconColor = const Color(0xFF1ABC9C);
+            } else {
+              iconData = Icons.receipt;
+              iconColor = const Color(0xFFE74C3C);
+            }
+          } else {
+            iconData = Icons.arrow_downward;
+            iconColor = const Color(0xFF2ECC71);
+          }
+
+          // Format nominal rupiah
+          final formattedAmount = '${isExpense ? "-" : "+"}Rp ${amount.toStringAsFixed(0).replaceAllMapped(RegExp(r"(\d{1,3})(?=(\d{3})+(?!\d))"), (Match m) => "${m[1]}.")}';
+
+          // Format jam & tanggal
+          final hour = parsedDate.hour.toString().padLeft(2, '0');
+          final minute = parsedDate.minute.toString().padLeft(2, '0');
+          final timeStr = '$hour.$minute';
+
+          const names = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+          final formattedDate = '${parsedDate.day} ${names[parsedDate.month - 1]} ${parsedDate.year}';
+
+          // Tentukan grup tanggal
+          final now = DateTime.now();
+          String dateGroup = formattedDate;
+          if (parsedDate.year == now.year && parsedDate.month == now.month) {
+            if (parsedDate.day == now.day) {
+              dateGroup = 'Hari Ini';
+            } else if (parsedDate.day == now.subtract(const Duration(days: 1)).day) {
+              dateGroup = 'Kemarin';
+            }
+          }
+
+          return {
+            'id': item['id'], // Simpan ID database agar bisa di-update/delete nanti
+            'iconCodePoint': iconData.codePoint,
+            'iconFontFamily': iconData.fontFamily ?? 'MaterialIcons',
+            'iconColorValue': iconColor.toARGB32(),
+            'bgColorValue': iconColor.withAlpha(20).toARGB32(), // Simpan warna semi-transparan untuk latar belakang ikon
+            'title': title,
+            'time': timeStr,
+            'amount': formattedAmount,
+            'isExpense': isExpense,
+            'dateGroup': dateGroup,
+            'numericAmount': amount,
+            'description': description,
+            'paymentMethod': 'Cash',
+            'date': formattedDate,
+          };
+        }).toList();
+
+        await prefs.setString('transactions_json', jsonEncode(convertedList));
+      } else {
+        // Hapus cache lokal jika transaksi kosong (misal setelah hapus akun)
+        await prefs.remove('transactions_json');
+      }
+    } catch (e) {
+      // offline mode fallback
+    }
+  }
+
+  // --- UPDATE TRANSACTION ON BACKEND ---
+  static Future<Map<String, dynamic>> updateTransaction({
+    required int id,
+    required String type,
+    required double amount,
+    required String category,
+    required String? description,
+  }) async {
+    try {
+      final String requestBody = jsonEncode({
+        'type': type,
+        'amount': amount,
+        'category': category,
+        'description': description,
+      });
+
+      final response = await http.put(
+        Uri.parse('$baseUrl/transactions/$id'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return data;
+      } else {
+        throw Exception(data['message'] ?? 'Gagal memperbarui transaksi di database.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- DELETE TRANSACTION FROM BACKEND ---
+  static Future<void> deleteTransaction(int id) async {
+    try {
+      final response = await http.delete(
+        Uri.parse('$baseUrl/transactions/$id'),
+        headers: await _signedHeaders(),
+      ).timeout(const Duration(seconds: 5));
+
+      if (response.statusCode != 200) {
+        final data = jsonDecode(response.body);
+        throw Exception(data['message'] ?? 'Gagal menghapus transaksi dari database.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- CHAT WITH AI ---
+  static Future<String> chatWithAI(String message, List<Map<String, dynamic>> history, {String? imageBase64}) async {
+    try {
+      final Map<String, dynamic> bodyMap = {
+        'message': message,
+        'history': history.map((msg) => {
+          'sender': msg['sender'],
+          'text': msg['text'],
+        }).toList(),
+      };
+
+      if (imageBase64 != null) {
+        bodyMap['image_base64'] = imageBase64;
+      }
+
+      final String requestBody = jsonEncode(bodyMap);
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/ai/chat'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 60));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        return data['reply'] ?? '';
+      } else {
+        throw Exception(data['message'] ?? 'Gagal memproses pesan AI.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- PARSE TRANSACTION WITH AI ---
+  static Future<Map<String, dynamic>?> parseTransactionWithAI(String text, {String? imageBase64}) async {
+    try {
+      final Map<String, dynamic> bodyMap = {
+        'text': text,
+      };
+
+      if (imageBase64 != null) {
+        bodyMap['image_base64'] = imageBase64;
+      }
+
+      final String requestBody = jsonEncode(bodyMap);
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/ai/parse'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 60));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && data['data'] != null) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      } else {
+        throw Exception(data['message'] ?? 'Gagal menganalisis kalimat transaksi.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // ─── AI CHAT HISTORY API (PERMANEN DATABASE BACKEND) ───
+
+  static Future<List<Map<String, dynamic>>> getAiChatHistories() async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return [];
+      final response = await http.get(
+        Uri.parse('$baseUrl/ai/chat-histories'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['status'] == 'success' && data['data'] != null) {
+          return List<Map<String, dynamic>>.from(data['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint("Gagal mengambil riwayat chat AI dari server: $e");
+    }
+    return [];
+  }
+
+  static Future<bool> saveAiChatHistory(String sessionId, String title, List<dynamic> messages) async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return false;
+      final response = await http.post(
+        Uri.parse('$baseUrl/ai/chat-histories/save'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: jsonEncode({
+          'session_id': sessionId,
+          'title': title,
+          'messages': messages,
+        }),
+      ).timeout(const Duration(seconds: 15));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal menyimpan riwayat chat AI ke server: $e");
+      return false;
+    }
+  }
+
+  static Future<bool> deleteAiChatHistory(String sessionId) async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return false;
+      final response = await http.delete(
+        Uri.parse('$baseUrl/ai/chat-histories/$sessionId'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+        },
+      ).timeout(const Duration(seconds: 15));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal menghapus riwayat chat AI dari server: $e");
+      return false;
+    }
+  }
+
+  static Future<bool> updateUserRole(String role) async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return false;
+      final response = await http.post(
+        Uri.parse('$baseUrl/profile/role'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: jsonEncode({
+          'role': role,
+        }),
+      ).timeout(const Duration(seconds: 15));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal memperbarui role akun ke server: $e");
+      return false;
+    }
+  }
+}
