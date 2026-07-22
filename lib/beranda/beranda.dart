@@ -138,6 +138,7 @@ class _BerandaPageState extends State<BerandaPage> {
   List<ParsedAllocation> _pendingAllocations = [];
   String _pendingNewTargetName = '';
   double _pendingNewTargetAmount = 0.0;
+  String? _pendingTransactionImagePath;
 
   List<Map<String, dynamic>> _savingsTargets = [];
   final Set<int> _expandedSavingsTargets = {}; // Menyimpan ID target tabungan yang sedang di-expand
@@ -626,11 +627,15 @@ class _BerandaPageState extends State<BerandaPage> {
            _pendingIncomeTitle.toLowerCase().contains('bayar') || 
            _pendingIncomeTitle.toLowerCase().contains('belanja'));
       
+      final String desc = _pendingTransactionImagePath != null
+          ? 'Dicatat otomatis oleh Asisten AI\n[IMAGE_PATH]:$_pendingTransactionImagePath'
+          : 'Dicatat otomatis oleh Asisten AI';
+
       final response = await ApiService.createTransaction(
         type: txIsExpense ? 'expense' : 'income',
         amount: _pendingIncomeAmount,
         category: txIsExpense ? 'Belanja|$_pendingIncomeTitle' : 'Gaji|$_pendingIncomeTitle',
-        description: 'Dicatat otomatis oleh Asisten AI',
+        description: desc,
         date: DateTime.now().toIso8601String(),
       );
 
@@ -739,6 +744,7 @@ class _BerandaPageState extends State<BerandaPage> {
       }
 
       if (_assistantState == 0) {
+        _pendingTransactionImagePath = imageToUpload?.path;
         final parsedResult = await ApiService.parseTransactionWithAI(text, imageBase64: base64Image);
         
         if (parsedResult != null && parsedResult.isNotEmpty && parsedResult['amount'] != null) {
@@ -826,9 +832,11 @@ class _BerandaPageState extends State<BerandaPage> {
             aiReply = "Gagal menyimpan transaksi ke database server. Pastikan koneksi internet aktif dan coba lagi.";
           }
           _assistantState = 0;
+          _pendingTransactionImagePath = null;
         } else if (textLower == 'tidak' || textLower == 'batal' || textLower == 'no' || textLower == 'cancel') {
           aiReply = "Transaksi telah dibatalkan secara aman. Ada lagi yang bisa saya bantu?";
           _assistantState = 0;
+          _pendingTransactionImagePath = null;
         } else {
           aiReply = "Mohon balas 'Ya' untuk menyimpan atau 'Tidak' untuk membatalkan.";
         }
@@ -872,6 +880,8 @@ class _BerandaPageState extends State<BerandaPage> {
       }
 
     } catch (e) {
+      _assistantState = 0;
+      _pendingTransactionImagePath = null;
       final errorMsg = e.toString().toLowerCase();
       String friendlyMessage = 'Maaf, terjadi kesalahan saat memproses pesan Anda: $e';
       
@@ -3698,13 +3708,42 @@ class _ExpandableExpenseItemState extends State<ExpandableExpenseItem> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    widget.description,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDarkMode ? Colors.white70 : Colors.black87,
-                      height: 1.4,
-                    ),
+                  Builder(
+                    builder: (context) {
+                      final hasImage = widget.description.contains('[IMAGE_PATH]:');
+                      final cleanDesc = hasImage 
+                          ? widget.description.split('[IMAGE_PATH]:').first.trim()
+                          : widget.description;
+                      final imagePath = hasImage 
+                          ? widget.description.split('[IMAGE_PATH]:').last.trim()
+                          : null;
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            cleanDesc,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: isDarkMode ? Colors.white70 : Colors.black87,
+                              height: 1.4,
+                            ),
+                          ),
+                          if (imagePath != null && File(imagePath).existsSync()) ...[
+                            const SizedBox(height: 12),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.file(
+                                File(imagePath),
+                                width: double.infinity,
+                                height: 200,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    }
                   ),
                   const SizedBox(height: 12),
                   _buildDetailRow('Metode Pembayaran', widget.paymentMethod, isDarkMode),
