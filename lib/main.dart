@@ -96,36 +96,35 @@ void main() async {
   final bool isDarkMode = prefs.getBool('isDarkMode') ?? false;
 
   // === 1. COLD START VALIDATION ===
-  // Cek validasi session timeout saat aplikasi dibuka dari keadaan mati total (closed/killed)
+  // Cek validasi session timeout & token keberadaan saat aplikasi dibuka dari keadaan mati total
   if (isLoggedIn) {
+    // [SECURITY FIX] Pastikan token sensitif di Secure Storage benar-benar ada (mencegah desinkronisasi saat reinstall)
+    final String? authToken = await ApiService.getToken();
     final int? lastActiveMs = prefs.getInt('last_active_time');
+    
+    // Batas waktu tidak aktif: 7 hari (10080 menit)
+    const int sessionTimeoutMinutes = 10080;
+    bool isExpired = false;
     if (lastActiveMs != null) {
       final DateTime lastActive = DateTime.fromMillisecondsSinceEpoch(lastActiveMs);
       final DateTime now = DateTime.now();
-      final difference = now.difference(lastActive);
+      isExpired = now.difference(lastActive).inMinutes >= sessionTimeoutMinutes;
+    }
 
-      // Batas waktu tidak aktif (misal: 5 menit)
-      const int sessionTimeoutMinutes = 5; 
-      
-      if (difference.inMinutes >= sessionTimeoutMinutes) {
-        // Sesi berakhir, lakukan logout lokal dengan menghapus session keys
-        await prefs.remove('isLoggedIn');
-        await prefs.remove('last_active_time');
-        await prefs.remove('user_id');
-        await prefs.remove('user_name');
-        await prefs.remove('user_email');
-        await prefs.remove('user_role');
-        await prefs.remove('budget_limit');
-        await prefs.remove('budget_limit_global');
-        // [SECURITY FIX] Hapus token dari Secure Storage
-        await ApiService.clearSecureToken();
-        isLoggedIn = false;
-      } else {
-        // Sesi masih valid, perbarui waktu aktif terakhir dengan waktu sekarang
-        await prefs.setInt('last_active_time', now.millisecondsSinceEpoch);
-      }
+    if (authToken == null || authToken.isEmpty || isExpired) {
+      // Sesi berakhir / token hilang (misal setelah reinstall), lakukan cleanup lokal
+      await prefs.remove('isLoggedIn');
+      await prefs.remove('last_active_time');
+      await prefs.remove('user_id');
+      await prefs.remove('user_name');
+      await prefs.remove('user_email');
+      await prefs.remove('user_role');
+      await prefs.remove('budget_limit');
+      await prefs.remove('budget_limit_global');
+      await ApiService.clearSecureToken();
+      isLoggedIn = false;
     } else {
-      // Jika data waktu aktif belum tersimpan, inisialisasi dengan waktu sekarang
+      // Sesi & token masih valid, perbarui waktu aktif terakhir dengan waktu sekarang
       await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
     }
   }
@@ -199,9 +198,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         final DateTime now = DateTime.now();
         final difference = now.difference(lastActive);
 
-        // Batas waktu tidak aktif (misal: 5 menit)
-        // Catatan: Jika ingin mencoba testing cepat, ubah ke inSeconds >= 15
-        const int sessionTimeoutMinutes = 5;
+        // Batas waktu tidak aktif: 7 hari (10080 menit)
+        const int sessionTimeoutMinutes = 10080;
 
         if (difference.inMinutes >= sessionTimeoutMinutes) {
           // 1. Bersihkan session lokal secara permanen dengan menghapus session keys

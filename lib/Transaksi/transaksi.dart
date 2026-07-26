@@ -1,8 +1,10 @@
 // lib/Transaksi/transaksi.dart
 
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart'; // Import isDarkModeNotifier
 import '../services/icon_helper.dart';
@@ -167,6 +169,9 @@ class TransaksiPageState extends State<TransaksiPage> {
                 category: combinedCategory,
                 description: newItem.description,
                 date: isoDate,
+                imageFile: newItem.imagePath != null && !newItem.imagePath!.startsWith('http')
+                    ? File(newItem.imagePath!)
+                    : null,
               );
 
               final newId = response['data']?['id'] as int?;
@@ -188,6 +193,7 @@ class TransaksiPageState extends State<TransaksiPage> {
                       description: newItem.description,
                       paymentMethod: newItem.paymentMethod,
                       date: newItem.date,
+                      imagePath: newItem.imagePath,
                     );
                   }
                 });
@@ -1391,6 +1397,54 @@ class TransaksiPageState extends State<TransaksiPage> {
     );
   }
 
+  // Helper Function untuk Membuka Dialog Zoom Gambar Fullscreen Lightbox
+  void _showZoomableImageDialog(BuildContext context, String imagePath) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return Dialog.fullscreen(
+          backgroundColor: Colors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: InteractiveViewer(
+                  panEnabled: true,
+                  boundaryMargin: const EdgeInsets.all(20),
+                  minScale: 0.8,
+                  maxScale: 4.0,
+                  child: imagePath.startsWith('http')
+                      ? Image.network(imagePath, fit: BoxFit.contain)
+                      : Image.file(File(imagePath), fit: BoxFit.contain),
+                ),
+              ),
+              Positioned(
+                top: 40,
+                right: 20,
+                child: SafeArea(
+                  child: IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ),
+              ),
+              const Positioned(
+                bottom: 30,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Text(
+                    'Cubit untuk memperbesar (Pinch to Zoom)',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   // 9. WIDGET BUILDER: Membuat teks pemisah grup tanggal (Hari ini, kemarin, dll)
   Widget _buildSectionTitle(String title) {
     final bool isDarkMode = isDarkModeNotifier.value;
@@ -1562,6 +1616,61 @@ class TransaksiPageState extends State<TransaksiPage> {
                           height: 1.3,
                         ),
                       ),
+                      if (item.imagePath != null && item.imagePath!.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        InkWell(
+                          onTap: () => _showZoomableImageDialog(context, item.imagePath!),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              color: isDarkMode
+                                  ? Colors.black26
+                                  : Colors.grey.withOpacity(0.1),
+                              border: Border.all(
+                                color: isDarkMode
+                                    ? Colors.grey.shade800
+                                    : Colors.grey.shade300,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: item.imagePath!.startsWith('http')
+                                      ? Image.network(item.imagePath!, height: 48, width: 48, fit: BoxFit.cover)
+                                      : Image.file(File(item.imagePath!), height: 48, width: 48, fit: BoxFit.cover),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Bukti Struk / Transaksi',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12,
+                                          color: isDarkMode ? Colors.white : Colors.black87,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Klik untuk melihat & zoom foto',
+                                        style: TextStyle(
+                                          color: Colors.grey.shade500,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Icon(Icons.zoom_in, color: Colors.blue, size: 22),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1782,6 +1891,7 @@ class TransactionItem {
   final String description; // Deskripsi detail transaksi
   final String paymentMethod; // Metode pembayaran (misal: Cash, E-Wallet, Transfer)
   final String date; // Tanggal lengkap transaksi
+  final String? imagePath; // Path file lokal atau URL bukti foto transaksi
 
   TransactionItem({
     this.id,
@@ -1797,6 +1907,7 @@ class TransactionItem {
     this.description = 'Tidak ada deskripsi',
     this.paymentMethod = 'Cash',
     this.date = 'Hari Ini',
+    this.imagePath,
   });
 
   // ─── Serialisasi ke JSON untuk disimpan ke SharedPreferences ────────────────
@@ -1816,6 +1927,7 @@ class TransactionItem {
     'description': description,
     'paymentMethod': paymentMethod,
     'date': date,
+    'imagePath': imagePath,
   };
 
   factory TransactionItem.fromJson(Map<String, dynamic> json) {
@@ -1833,6 +1945,7 @@ class TransactionItem {
       description: json['description'] as String? ?? 'Tidak ada deskripsi',
       paymentMethod: json['paymentMethod'] as String? ?? 'Cash',
       date: json['date'] as String? ?? 'Hari Ini',
+      imagePath: json['imagePath'] as String?,
     );
   }
 }
@@ -1863,6 +1976,27 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   IconData _selectedIcon = Icons.restaurant;
   Color _selectedIconColor = const Color(0xFFE74C3C);
 
+  File? _selectedImage;
+  String? _existingImagePath;
+  final ImagePicker _picker = ImagePicker();
+
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final XFile? pickedFile = await _picker.pickImage(
+        source: source,
+        imageQuality: 80,
+      );
+      if (pickedFile != null) {
+        setState(() {
+          _selectedImage = File(pickedFile.path);
+          _existingImagePath = null;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error picking image: $e');
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1875,6 +2009,12 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       _selectedIconColor = widget.initialItem!.iconColor;
       _descriptionController.text = widget.initialItem!.description;
       _selectedPaymentMethod = widget.initialItem!.paymentMethod;
+      if (widget.initialItem!.imagePath != null && widget.initialItem!.imagePath!.isNotEmpty) {
+        _existingImagePath = widget.initialItem!.imagePath;
+        if (!_existingImagePath!.startsWith('http')) {
+          _selectedImage = File(_existingImagePath!);
+        }
+      }
     }
   }
 
@@ -2291,6 +2431,94 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
               ),
               const SizedBox(height: 20),
 
+              // Input Bukti Foto / Struk Transaksi (Opsional)
+              Text(
+                'BUKTI STRUK / TRANSAKSI (OPSIONAL)',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: captionColor,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (_selectedImage != null || (_existingImagePath != null && _existingImagePath!.isNotEmpty))
+                Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: _selectedImage != null
+                          ? Image.file(
+                              _selectedImage!,
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            )
+                          : Image.network(
+                              _existingImagePath!,
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                    ),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            _selectedImage = null;
+                            _existingImagePath = null;
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: const BoxDecoration(
+                            color: Colors.black54,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.close, color: Colors.white, size: 20),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _pickImage(ImageSource.gallery),
+                        icon: const Icon(Icons.photo_library, size: 18),
+                        label: const Text('Galeri', style: TextStyle(fontSize: 12)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          side: BorderSide(color: borderColor),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _pickImage(ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt, size: 18),
+                        label: const Text('Kamera', style: TextStyle(fontSize: 12)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          side: BorderSide(color: borderColor),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 20),
+
               // Input Metode Pembayaran
               Text(
                 'METODE PEMBAYARAN',
@@ -2470,6 +2698,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                         date:
                             widget.initialItem?.date ??
                             '${now.day} ${_getMonthName(now.month)} ${now.year}',
+                        imagePath: _selectedImage?.path ?? _existingImagePath,
                       );
 
                       widget.onSave(newItem);

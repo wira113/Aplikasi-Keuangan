@@ -20810,3 +20810,587 @@ Cari method `_sendTokenToServer` (baris 515-536) dan ubah isinya agar menggunaka
    - Pastikan muncul teks debug: **"FCM Token successfully synced to server."**
    - Ini menandakan token FCM HP Anda telah tersimpan dengan aman di database Laravel Anda, dan HP Anda siap menerima kiriman notifikasi push dari backend.
 
+
+---
+
+## Fitur Upload Bukti Transaksi, Detail Thumbnail & Click Zoom Viewer (InteractiveViewer)
+
+### 📌 Ringkasan Fitur
+Fitur ini memungkinkan pengguna untuk:
+1. **Mengunggah / Memilih Foto Bukti Transaksi** (seperti struk belanja, nota, atau kuitansi) saat menambah/mengedit transaksi menggunakan paket `image_picker`.
+2. **Menampilkan Thumbnail Bukti Transaksi** di dalam card rincian/deskripsi transaksi.
+3. **Membuka Modal Lightbox Zoomable** ketika foto bukti transaksi diklik, lengkap dengan fitur **Pinch-to-Zoom / Double-Tap Zoom** menggunakan `InteractiveViewer` bawaan Flutter tanpa perlu dependensi tambahan yang berat.
+
+---
+
+### 1. Update Model Data Transaksi (`lib/Transaksi/transaksi.dart`)
+
+Tambahkan properti `imagePath` pada kelas `TransactionItem` untuk menyimpan jalur file gambar lokal atau URL gambar bukti transaksi.
+
+**Lokasi File:** [transaksi.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/Transaksi/transaksi.dart)
+
+```dart
+class TransactionItem {
+  final String id;
+  final String title;
+  final String date;
+  final String dateGroup;
+  final String amount;
+  final double numericAmount;
+  final IconData icon;
+  final Color iconBgColor;
+  final bool isExpense;
+  final String? imagePath; // 👈 Properti baru untuk menyimpan path/URL gambar bukti
+
+  TransactionItem({
+    required this.id,
+    required this.title,
+    required this.date,
+    required this.dateGroup,
+    required this.amount,
+    required this.numericAmount,
+    required this.icon,
+    required this.iconBgColor,
+    required this.isExpense,
+    this.imagePath, // 👈 Optional parameter
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'date': date,
+    'dateGroup': dateGroup,
+    'amount': amount,
+    'numericAmount': numericAmount,
+    'icon': icon.codePoint,
+    'iconBgColor': iconBgColor.value,
+    'isExpense': isExpense,
+    'imagePath': imagePath, // 👈 Simpan ke SharedPreferences
+  };
+
+  factory TransactionItem.fromJson(Map<String, dynamic> json) => TransactionItem(
+    id: json['id'] ?? '',
+    title: json['title'] ?? '',
+    date: json['date'] ?? '',
+    dateGroup: json['dateGroup'] ?? '',
+    amount: json['amount'] ?? '',
+    numericAmount: (json['numericAmount'] as num?)?.toDouble() ?? 0.0,
+    icon: IconData(json['icon'] ?? Icons.receipt.codePoint, fontFamily: 'MaterialIcons'),
+    iconBgColor: Color(json['iconBgColor'] ?? Colors.blue.value),
+    isExpense: json['isExpense'] ?? true,
+    imagePath: json['imagePath'], // 👈 Load dari JSON
+  );
+}
+```
+
+---
+
+### 2. Tambahkan UI Picker & Preview Gambar di Form Transaksi (`_AddTransactionForm`)
+
+Pada widget form tambah/edit transaksi (`_AddTransactionForm`), tambahkan fungsi pemilih gambar (`_pickImage`) menggunakan `image_picker` serta widget preview gambar sebelum transaksi disimpan.
+
+**Lokasi File:** [transaksi.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/Transaksi/transaksi.dart)
+
+```dart
+import 'dart:io';
+import 'package:image_picker/image_picker.dart';
+
+// Di dalam State `_AddTransactionFormState`:
+File? _selectedImage;
+final ImagePicker _picker = ImagePicker();
+
+// Method untuk memilih gambar dari Galeri atau Kamera
+Future<void> _pickImage(ImageSource source) async {
+  try {
+    final XFile? pickedFile = await _picker.pickImage(
+      source: source,
+      imageQuality: 80, // Mengompres gambar agar ukuran file ringan
+    );
+    if (pickedFile != null) {
+      setState(() {
+        _selectedImage = File(pickedFile.path);
+      });
+    }
+  } catch (e) {
+    debugPrint('Error picking image: $e');
+  }
+}
+
+// Widget tombol pilihan (Kamera / Galeri)
+Widget _buildImagePickerSection() {
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text(
+        'Bukti Struk / Transaksi (Opsional)',
+        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+      ),
+      const SizedBox(height: 8),
+      if (_selectedImage != null)
+        Stack(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.file(
+                _selectedImage!,
+                height: 140,
+                width: double.infinity,
+                fit: BoxFit.cover,
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: GestureDetector(
+                onTap: () {
+                  setState(() {
+                    _selectedImage = null;
+                  });
+                },
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: const BoxDecoration(
+                    color: Colors.black54,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.close, color: Colors.white, size: 20),
+                ),
+              ),
+            ),
+          ],
+        )
+      else
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => _pickImage(ImageSource.gallery),
+                icon: const Icon(Icons.photo_library),
+                label: const Text('Galeri'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => _pickImage(ImageSource.camera),
+                icon: const Icon(Icons.camera_alt),
+                label: const Text('Kamera'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+            ),
+          ],
+        ),
+    ],
+  );
+}
+```
+
+---
+
+### 3. Tampilkan Bukti Gambar pada Deskripsi Transaksi & Modal Zoom (`InteractiveViewer`)
+
+Ketika transaksi memiliki `imagePath`, kita tampilkan thumbnail foto di detail/deskripsi transaksi. Saat foto tersebut diklik, kita tampilkan Dialog Fullscreen dengan fitur **Pinch to Zoom** & **Double Tap Zoom**.
+
+**Lokasi File:** [transaksi.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/Transaksi/transaksi.dart)
+
+```dart
+// Helper Function untuk Membuka Dialog Zoom Gambar Fullscreen
+void _showZoomableImageDialog(BuildContext context, String imagePath) {
+  showDialog(
+    context: context,
+    builder: (BuildContext context) {
+      return Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            // Center Widget dengan InteractiveViewer untuk Zoom & Pan
+            Center(
+              child: InteractiveViewer(
+                panEnabled: true, // Memungkinkan geser saat ter-zoom
+                boundaryMargin: const EdgeInsets.all(20),
+                minScale: 0.8,
+                maxScale: 4.0, // Batas maksimum zoom hingga 4x
+                child: imagePath.startsWith('http')
+                    ? Image.network(imagePath, fit: BoxFit.contain)
+                    : Image.file(File(imagePath), fit: BoxFit.contain),
+              ),
+            ),
+            // Tombol Tutup (X) di Pojok Kanan Atas
+            Positioned(
+              top: 40,
+              right: 20,
+              child: SafeArea(
+                child: IconButton(
+                  icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ),
+            ),
+            // Hint petunjuk di bawah
+            const Positioned(
+              bottom: 30,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Text(
+                  'Cubit untuk memperbesar (Pinch to Zoom)',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+// Widget Tampilan Thumbnail Gambar di Deskripsi/Detail Transaksi
+Widget _buildTransactionImagePreview(BuildContext context, String? imagePath) {
+  if (imagePath == null || imagePath.isEmpty) {
+    return const SizedBox.shrink();
+  }
+
+  return Padding(
+    padding: const EdgeInsets.only(top: 8.0),
+    child: InkWell(
+      onTap: () => _showZoomableImageDialog(context, imagePath),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          color: Colors.grey.withOpacity(0.1),
+          border: Border.all(color: Colors.grey.shade300),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: imagePath.startsWith('http')
+                  ? Image.network(imagePath, height: 50, width: 50, fit: BoxFit.cover)
+                  : Image.file(File(imagePath), height: 50, width: 50, fit: BoxFit.cover),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Bukti Transaksi',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  Text(
+                    'Klik untuk memperbesar foto',
+                    style: TextStyle(color: Colors.grey, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(right: 8.0),
+              child: Icon(Icons.zoom_in, color: Colors.blue),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+```
+
+---
+
+### 4. Integrasi Multipart Request ke Backend API (`ApiService`)
+
+Jika aplikasi terhubung dengan backend Laravel, pengiriman file gambar bukti transaksi dilakukan menggunakan `http.MultipartRequest`.
+
+**Lokasi File:** [api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart)
+
+```dart
+// Method pengiriman transaksi beserta file gambar bukti ke backend Laravel
+static Future<Map<String, dynamic>> createTransactionWithImage({
+  required String type,
+  required double amount,
+  required String category,
+  required String? description,
+  required String date,
+  File? imageFile, // 👈 Parameter opsional file gambar
+}) async {
+  try {
+    final uri = Uri.parse('$baseUrl/transactions');
+    final request = http.MultipartRequest('POST', uri);
+
+    // Header Autentikasi Bearer Token
+    final token = await _getSecureToken();
+    if (token != null) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+    request.headers['Accept'] = 'application/json';
+    request.headers['ngrok-skip-browser-warning'] = '69420';
+
+    // Form fields
+    request.fields['type'] = type;
+    request.fields['amount'] = amount.toString();
+    request.fields['category'] = category;
+    request.fields['description'] = description ?? '';
+    request.fields['date'] = date;
+
+    // Tambahkan file gambar jika pengguna memilih foto
+    if (imageFile != null) {
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'proof_image', // Nama field di Laravel Controller ($request->file('proof_image'))
+          imageFile.path,
+        ),
+      );
+    }
+
+    final streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+    final response = await http.Response.fromStream(streamedResponse);
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 201 || response.statusCode == 200) {
+      return data;
+    } else {
+      throw Exception(data['message'] ?? 'Gagal menyimpan transaksi beserta foto.');
+    }
+  } catch (e) {
+    throw Exception(e.toString().replaceAll('Exception: ', ''));
+  }
+}
+```
+
+---
+
+### 5. Konfigurasi Izin & Pengaturan Khusus Android (Android Manifest)
+
+Untuk pengembangan aplikasi khusus perangkat Android (Emulator & HP Fisik Android), pastikan konfigurasi pada file [AndroidManifest.xml](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/android/app/src/main/AndroidManifest.xml) telah dikonfigurasi dengan benar:
+
+**Lokasi File:** [AndroidManifest.xml](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/android/app/src/main/AndroidManifest.xml)
+
+#### **A. Tambahkan Izin Kamera & Galeri (Mendukung Android 12 hingga Android 14+)**
+Tambahkan baris berikut di dalam tag `<manifest>` (di atas tag `<application>`):
+
+```xml
+<!-- Izin Internet & Notifikasi -->
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+<!-- Izin Akses Kamera untuk Mengambil Foto Struk/Transaksi -->
+<uses-permission android:name="android.permission.CAMERA"/>
+
+<!-- Izin Membaca Gambar Galeri untuk Android 12 ke bawah (SDK <= 32) -->
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+
+<!-- Izin Membaca Gambar Galeri Khusus Android 13+ / Android 14 (SDK >= 33) -->
+<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+```
+
+#### **B. Izinkan Koneksi HTTP Lokal (Lokal PC / Emulator Android)**
+Jika Anda menguji API backend Laravel menggunakan HTTP lokal (misal: `http://10.0.2.2:8000` di emulator atau IP Wi-Fi PC), tambahkan atribut `android:usesCleartextTraffic="true"` pada tag `<application>`:
+
+```xml
+<application
+    android:label="M-Wallet"
+    android:name="${applicationName}"
+    android:icon="@mipmap/launcher_icon"
+    android:usesCleartextTraffic="true"> <!-- 👈 Tambahkan atribut ini -->
+```
+
+---
+
+### 💡 Catatan Tambahan Khusus Pengembangan Android:
+1. **Penyimpanan Path File Android**: File foto yang diambil via `image_picker` akan disimpan sementara di cache direktori Android (`/data/user/0/.../cache/`).
+2. **Compress Foto**: Selalu gunakan `imageQuality: 80` saat `pickImage` agar ukuran file dari kamera HP Android (yang bisa mencapai 10-20 MB) dikompres menjadi < 1 MB sehingga hemat kuota dan cepat saat diunggah.
+
+---
+
+## 6. Pengembangan Konteks AI: Membuat Target Baru & Alokasi Pintar
+
+Bagian ini memandu Anda untuk menambahkan kemampuan pada **Asisten AI Walletku** agar dapat mengenali perintah pembuatan tabungan baru secara dinamis dari chat serta melakukan alokasi dana secara cerdas pada sesi-sesi berikutnya.
+
+### A. Analisis Alur & Desain Logika
+1. **Deteksi Niat (Intent)**: Ketika pengguna memberikan input bertipe pemasukan, asisten AI beralih ke `_assistantState = 1` (Menunggu Alokasi). Pada tahap ini, pengguna dapat meminta pembuatan tabungan baru dengan format kata:
+   - *"buatkan saya tabungan namanya beli ps untuk nominal awal 2 jt"*
+   - *"bikin tabungan baru namanya laptop sasaran 10 juta"*
+2. **Ekstraksi Data Pintar**:
+   - Nama tabungan baru diidentifikasi secara dinamis dari string setelah kata *tabungan* atau *namanya*.
+   - Nominal awal/alokasi dideteksi dan diubah dari teks (seperti "2 jt" menjadi `2000000.0`).
+   - Sasaran target tabungan baru (`_pendingNewTargetAmount`) diekstrak dari kata kunci penanda (*nominal awal*, *target*, *sasaran*, *sebesar*) di dalam input. Jika pengguna tidak menyebutkannya, default-nya adalah kelipatan 2 dari nominal alokasi (`allocVal * 2`).
+3. **Alokasi Sesi Berikutnya**: Pada masa mendatang, ketika tabungan sudah terdaftar, jika pengguna mengetik *"masukan 3 jt ke tabungan beli ps"*, asisten AI secara otomatis mencocokkan string `"beli ps"` dengan daftar tabungan aktif dan mengarahkan alokasi sebesar Rp3.000.000 ke tabungan tersebut.
+
+---
+
+### B. Langkah Modifikasi Mandiri pada `beranda.dart`
+
+Silakan buka berkas [lib/beranda/beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart) dan lakukan perubahan berikut secara mandiri:
+
+#### **Langkah 1: Perbarui fungsi `_parseAllocations`**
+Cari fungsi `_parseAllocations` pada berkas `beranda.dart` (sekitar baris 680). Tambahkan blok regex pendeteksian target baru di bagian paling atas fungsi tersebut agar asisten AI dapat memotong nama tabungan baru dan nominalnya dengan benar.
+
+**Potongan Kode Sebelum Perubahan:**
+```dart
+  List<ParsedAllocation> _parseAllocations(
+    String text,
+    double totalIncomeAmount,
+    List<Map<String, dynamic>> existingTargets,
+  ) {
+    final List<ParsedAllocation> allocations = [];
+    final String textLower = text.toLowerCase().trim();
+
+    // 1. Cek apakah user memilih berdasarkan nomor urut (contoh: "1", "2", "3", "pilih 1", "nomor 2")
+```
+
+**Ubah Menjadi (Silakan Salin & Terapkan):**
+```dart
+  List<ParsedAllocation> _parseAllocations(
+    String text,
+    double totalIncomeAmount,
+    List<Map<String, dynamic>> existingTargets,
+  ) {
+    final List<ParsedAllocation> allocations = [];
+    final String textLower = text.toLowerCase().trim();
+
+    // Deteksi khusus jika ada niat membuat tabungan baru (kata kunci: buat/bikin/tambah/buatkan + tabungan)
+    final RegExp createTargetPattern = RegExp(
+      r'(?:buatkan|buat|bikin|tambah|tambahkan)(?:\s+saya)?\s+tabungan\s+(?:baru\s+)?(?:namanya\s+|bernama\s+)?(.+?)\s+(?:untuk\s+)?(?:nominal\s+awal|target|sasaran|sebesar|nominal)?\s*(\d+[\d.,\s]*(?:juta|jt|ribu|rb|ratus)?)',
+      caseSensitive: false
+    );
+    final createMatch = createTargetPattern.firstMatch(textLower);
+    if (createMatch != null) {
+      final String rawTarget = createMatch.group(1)!.trim();
+      final String rawAmount = createMatch.group(2)!.trim();
+      
+      double? amount = _extractAmountFromText(rawAmount);
+      if (amount != null && amount > 0) {
+        String cleanTargetName = rawTarget
+            .replaceAll(RegExp(r'^(untuk|ke|buat|nama|yaitu|dengan)\s+', caseSensitive: false), '')
+            .trim();
+            
+        if (cleanTargetName.isNotEmpty) {
+          // Jadikan Title Case agar rapi di UI
+          final titleCaseName = cleanTargetName.split(' ').map((word) {
+            if (word.isEmpty) return '';
+            return word[0].toUpperCase() + word.substring(1).toLowerCase();
+          }).join(' ');
+          
+          allocations.add(ParsedAllocation(titleCaseName, amount));
+          return allocations;
+        }
+      }
+    }
+
+    // 1. Cek apakah user memilih berdasarkan nomor urut (contoh: "1", "2", "3", "pilih 1", "nomor 2")
+```
+
+---
+
+#### **Langkah 2: Perbarui Logika Nominal Sasaran di `_handleUserMessage`**
+Cari blok pengecekan `unregisteredTarget != null` di dalam method `_handleUserMessage` (sekitar baris 900) dan ubah bagian penentuan `_pendingNewTargetAmount` agar mendeteksi nominal target sasaran dari teks input secara dinamis daripada sekadar mengalikan dengan 2 secara paksa.
+
+**Potongan Kode Sebelum Perubahan:**
+```dart
+            if (unregisteredTarget != null) {
+              _assistantState = 3;
+              _pendingNewTargetName = unregisteredTarget;
+              
+              final allocVal = allocations.firstWhere((a) => a.targetName == unregisteredTarget).amount;
+              _pendingNewTargetAmount = allocVal * 2;
+              
+              aiReply = "Target tabungan '$unregisteredTarget' belum terdaftar di aplikasi Anda.\n\nApakah Anda ingin saya membuat target baru '$unregisteredTarget' dengan sasaran Rp${_formatRupiahMentah(_pendingNewTargetAmount)}? (Ya / Tidak)";
+            }
+```
+
+**Ubah Menjadi (Silakan Salin & Terapkan):**
+```dart
+            if (unregisteredTarget != null) {
+              _assistantState = 3;
+              _pendingNewTargetName = unregisteredTarget;
+              
+              final allocVal = allocations.firstWhere((a) => a.targetName == unregisteredTarget).amount;
+              
+              // Ekstrak nominal target secara dinamis dari teks input
+              double targetAmount = allocVal * 2; // Default kelipatan 2 jika tidak ditentukan
+              final RegExp targetReg = RegExp(
+                r'(?:nominal\s+awal|target|sasaran|sebesar|nominal)\s+(\d+[\d.,\s]*(?:juta|jt|ribu|rb|ratus)?)',
+                caseSensitive: false
+              );
+              final targetMatch = targetReg.firstMatch(textLower);
+              if (targetMatch != null) {
+                final extractedTarget = _extractAmountFromText(targetMatch.group(1)!);
+                if (extractedTarget != null && extractedTarget > 0) {
+                  targetAmount = extractedTarget;
+                }
+              }
+              _pendingNewTargetAmount = targetAmount;
+              
+              aiReply = "Target tabungan '$unregisteredTarget' belum terdaftar di aplikasi Anda.\n\nApakah Anda ingin saya membuat target baru '$unregisteredTarget' dengan sasaran Rp${_formatRupiahMentah(_pendingNewTargetAmount)}? (Ya / Tidak)";
+            }
+```
+
+---
+
+## 3. Panduan Menghubungkan Flutter ke Backend VPS & Build APK Release
+
+Ketika backend Laravel admin sudah di-deploy ke VPS, Anda tidak perlu lagi menjalankan server lokal (`php artisan serve` atau `ngrok`) saat menggunakan aplikasi Flutter. Anda cukup mengarahkan API Base URL di Flutter ke VPS tersebut dan melakukan build APK.
+
+Berikut adalah langkah-langkah detailnya:
+
+### Langkah 1: Ubah API Base URL ke VPS Anda
+Lokasi file: [lib/services/api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart#L14)
+
+Cari variabel `baseUrl` di bagian atas class `ApiService` (baris ke-14):
+
+**Sebelumnya (Menggunakan Ngrok / Lokal):**
+```dart
+  static const String baseUrl = 'https://rheba-scrupulous-unsolvably.ngrok-free.dev/api';
+```
+
+**Ubah Menjadi (Menggunakan VPS Anda):**
+*   **Opsi A: Jika VPS menggunakan Domain & SSL (HTTPS - Sangat Direkomendasikan)**
+    ```dart
+    static const String baseUrl = 'https://nama-domain-anda.com/api';
+    ```
+*   **Opsi B: Jika VPS menggunakan IP Publik Langsung (HTTP)**
+    Jika Anda langsung mengakses IP VPS dan port tertentu (misalnya port 8000 atau port default HTTP 80):
+    ```dart
+    static const String baseUrl = 'http://103.247.8.88/api'; 
+    // atau jika port 8000:
+    // static const String baseUrl = 'http://103.247.8.88:8000/api';
+    ```
+
+> [!NOTE]
+> Konfigurasi keamanan aplikasi Anda pada file `android/app/src/main/AndroidManifest.xml` sudah mendukung komunikasi unencrypted (HTTP) karena atribut `android:usesCleartextTraffic="true"` sudah aktif secara default. Jadi Anda bisa menggunakan koneksi `http://` tanpa masalah koneksi diblokir oleh sistem Android.
+
+---
+
+### Langkah 2: Lakukan Build APK Release
+Untuk membuat file APK yang siap di-install di HP Android tanpa perlu tersambung ke komputer development, ikuti langkah berikut:
+
+1. Buka Terminal di VS Code Anda.
+2. Jalankan perintah `flutter build apk` dengan menyertakan parameter `HMAC_SECRET` yang sesuai dengan konfigurasi backend Anda.
+
+**Perintah Terminal:**
+```powershell
+flutter build apk --release --dart-define=HMAC_SECRET=M_walletku_Secret_HMAC_Key_2026!
+```
+
+*Catatan:*
+*   `--release` digunakan untuk mengoptimalkan performa aplikasi, memperkecil ukuran file, dan mematikan fitur debugging.
+*   `--dart-define=HMAC_SECRET=...` digunakan untuk meneruskan kunci rahasia HMAC yang digunakan dalam keamanan enkripsi request/response antara Flutter dan Laravel Anda. Sesuaikan isinya jika Anda mengubah secret key ini di backend Anda.
+
+---
+
+### Langkah 3: Ambil File APK Hasil Build
+Setelah proses build selesai, file APK yang siap di-install akan berada di direktori:
+`build/app/outputs/flutter-apk/app-release.apk`
+
+Anda dapat mengirimkan file `app-release.apk` ini ke HP Anda (lewat WhatsApp, Google Drive, dsb.) dan menginstalnya langsung di perangkat target. Aplikasi ini akan terhubung langsung ke VPS Anda tanpa bergantung pada laptop lokal Anda.

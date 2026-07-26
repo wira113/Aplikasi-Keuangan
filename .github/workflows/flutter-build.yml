@@ -1,0 +1,46 @@
+name: Build Flutter APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch: # Memungkinkan jalankan build secara manual dari web GitHub
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true # Caching dependencies Flutter agar build berikutnya lebih cepat
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build APK Release
+        env:
+          HMAC_SECRET: ${{ secrets.HMAC_SECRET }}
+        run: |
+          # Menggunakan secret HMAC_SECRET dari GitHub jika dikonfigurasi, jika tidak gunakan default dev
+          SECRET_VAL=${HMAC_SECRET:-"M_walletku_Secret_HMAC_Key_2026!"}
+          flutter build apk --release --dart-define=HMAC_SECRET="$SECRET_VAL"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

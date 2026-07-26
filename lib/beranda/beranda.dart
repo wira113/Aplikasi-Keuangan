@@ -24,6 +24,7 @@ class BerandaPage extends StatefulWidget {
 
 class _BerandaPageState extends State<BerandaPage> {
   int _currentIndex = 0;
+  bool _isInitialLoading = true; // Loading state saat pertama kali load data
   String _userName = 'User';
   String _userRole = 'user'; // Status role akun (free/premium)
   int _unreadCount = 0; // Tambahkan ini
@@ -153,150 +154,160 @@ class _BerandaPageState extends State<BerandaPage> {
 
   // Load semua data dari SharedPreferences
   Future<void> _loadAllData() async {
-    // Sinkronisasi data transaksi terbaru dari server database
-    await ApiService.syncTransactionsWithLocalStorage();
+    try {
+      // Sinkronisasi data transaksi terbaru dari server database
+      await ApiService.syncTransactionsWithLocalStorage();
 
-    final prefs = await SharedPreferences.getInstance();
+      final prefs = await SharedPreferences.getInstance();
 
-    final String savedRole = prefs.getString('user_role') ?? 'user';
+      final String savedRole = prefs.getString('user_role') ?? 'user';
 
-    // Nama user
-    String? savedName = prefs.getString('user_name');
-    if (savedName == null || savedName.isEmpty) {
-      savedName = prefs.getString('registered_name');
-    }
+      // Nama user
+      String? savedName = prefs.getString('user_name');
+      if (savedName == null || savedName.isEmpty) {
+        savedName = prefs.getString('registered_name');
+      }
 
-    final double savedLimit = prefs.getDouble('budget_limit') ?? prefs.getDouble('budget_limit_global') ?? 0.0;
+      final double savedLimit = prefs.getDouble('budget_limit') ?? prefs.getDouble('budget_limit_global') ?? 0.0;
 
-    double monthIncome = 0;
-    double monthExpense = 0;
-    List<Map<String, dynamic>> recent = [];
-    List<Map<String, dynamic>> monthly = [];
-    List<double> tempSavingPoints = [];
-    double tempAverage = 0;
-    List<Map<String, dynamic>> all = [];
+      double monthIncome = 0;
+      double monthExpense = 0;
+      List<Map<String, dynamic>> recent = [];
+      List<Map<String, dynamic>> monthly = [];
+      List<double> tempSavingPoints = [];
+      double tempAverage = 0;
+      List<Map<String, dynamic>> all = [];
 
-    final String? jsonStr = prefs.getString('transactions_json');
-    if (jsonStr != null && jsonStr.isNotEmpty) {
-      try {
-        final List raw = jsonDecode(jsonStr) as List;
-        all = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final String? jsonStr = prefs.getString('transactions_json');
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        try {
+          final List raw = jsonDecode(jsonStr) as List;
+          all = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
-        // 1. Hitung pemasukan dan pengeluaran khusus untuk bulan dan tahun terpilih
-        monthIncome = all
-            .where((e) => e['isExpense'] == false && _isTransactionInMonthAndYear(e, _selectedMonth, _selectedYear))
-            .fold(0.0, (sum, e) => sum + ((e['numericAmount'] as num?)?.toDouble() ?? 0));
+          // 1. Hitung pemasukan dan pengeluaran khusus untuk bulan dan tahun terpilih
+          monthIncome = all
+              .where((e) => e['isExpense'] == false && _isTransactionInMonthAndYear(e, _selectedMonth, _selectedYear))
+              .fold(0.0, (sum, e) => sum + ((e['numericAmount'] as num?)?.toDouble() ?? 0));
 
-        monthExpense = all
-            .where((e) => e['isExpense'] == true && _isTransactionInMonthAndYear(e, _selectedMonth, _selectedYear))
-            .fold(0.0, (sum, e) => sum + ((e['numericAmount'] as num?)?.toDouble() ?? 0));
+          monthExpense = all
+              .where((e) => e['isExpense'] == true && _isTransactionInMonthAndYear(e, _selectedMonth, _selectedYear))
+              .fold(0.0, (sum, e) => sum + ((e['numericAmount'] as num?)?.toDouble() ?? 0));
 
-        // 2. 3 pengeluaran terakhir di bulan terpilih
-        recent = all
-            .where((e) => e['isExpense'] == true && _isTransactionInMonthAndYear(e, _selectedMonth, _selectedYear))
-            .take(3)
-            .toList();
+          // 2. 3 pengeluaran terakhir di bulan terpilih
+          recent = all
+              .where((e) => e['isExpense'] == true && _isTransactionInMonthAndYear(e, _selectedMonth, _selectedYear))
+              .take(3)
+              .toList();
 
-        // 3. Rekap bulanan untuk tahun terpilih (untuk grafik sparkline & list di bawah)
-        final Map<String, Map<String, double>> grouped = {};
-        for (final t in all) {
-          final String dateStr = (t['date'] as String? ?? '').trim();
-          final parts = dateStr.split(' ');
-          String monthKey;
-          String yearStr;
+          // 3. Rekap bulanan untuk tahun terpilih (untuk grafik sparkline & list di bawah)
+          final Map<String, Map<String, double>> grouped = {};
+          for (final t in all) {
+            final String dateStr = (t['date'] as String? ?? '').trim();
+            final parts = dateStr.split(' ');
+            String monthKey;
+            String yearStr;
 
-          if (parts.length >= 3) {
-            final String monthName = parts[parts.length - 2];
-            yearStr = parts.last;
-            monthKey = '$monthName $yearStr';
-          } else if (dateStr == 'Hari Ini' || dateStr == 'Kemarin') {
-            final now = DateTime.now();
-            yearStr = now.year.toString();
-            monthKey = '${_monthNameFull(now.month)} $yearStr';
-          } else {
-            monthKey = dateStr;
-            yearStr = '';
-          }
-
-          // Hanya hitung rekap bulanan untuk transaksi di tahun terpilih (selectedYear)
-          if (yearStr == _selectedYear.toString()) {
-            grouped.putIfAbsent(monthKey, () => {'income': 0, 'expense': 0});
-            if (t['isExpense'] == true) {
-              grouped[monthKey]!['expense'] = (grouped[monthKey]!['expense'] ?? 0) +
-                  ((t['numericAmount'] as num?)?.toDouble() ?? 0);
+            if (parts.length >= 3) {
+              final String monthName = parts[parts.length - 2];
+              yearStr = parts.last;
+              monthKey = '$monthName $yearStr';
+            } else if (dateStr == 'Hari Ini' || dateStr == 'Kemarin') {
+              final now = DateTime.now();
+              yearStr = now.year.toString();
+              monthKey = '${_monthNameFull(now.month)} $yearStr';
             } else {
-              grouped[monthKey]!['income'] = (grouped[monthKey]!['income'] ?? 0) +
-                  ((t['numericAmount'] as num?)?.toDouble() ?? 0);
+              monthKey = dateStr;
+              yearStr = '';
+            }
+
+            // Hanya hitung rekap bulanan untuk transaksi di tahun terpilih (selectedYear)
+            if (yearStr == _selectedYear.toString()) {
+              grouped.putIfAbsent(monthKey, () => {'income': 0, 'expense': 0});
+              if (t['isExpense'] == true) {
+                grouped[monthKey]!['expense'] = (grouped[monthKey]!['expense'] ?? 0) +
+                    ((t['numericAmount'] as num?)?.toDouble() ?? 0);
+              } else {
+                grouped[monthKey]!['income'] = (grouped[monthKey]!['income'] ?? 0) +
+                    ((t['numericAmount'] as num?)?.toDouble() ?? 0);
+              }
             }
           }
-        }
 
-        // Ubah ke list
-        List<Map<String, dynamic>> monthlyFiltered = grouped.entries.map((e) {
-          final inc = e.value['income'] ?? 0;
-          final exp = e.value['expense'] ?? 0;
-          final sisa = inc - exp;
-          return {
-            'month': e.key,
-            'income': inc,
-            'expense': exp,
-            'sisa': sisa,
-          };
-        }).toList();
+          // Ubah ke list
+          List<Map<String, dynamic>> monthlyFiltered = grouped.entries.map((e) {
+            final inc = e.value['income'] ?? 0;
+            final exp = e.value['expense'] ?? 0;
+            final sisa = inc - exp;
+            return {
+              'month': e.key,
+              'income': inc,
+              'expense': exp,
+              'sisa': sisa,
+            };
+          }).toList();
 
-        // Urutkan berdasarkan bulan (Januari -> Desember)
-        monthlyFiltered.sort((a, b) {
-          final aMonth = a['month'].toString().split(' ').first.toLowerCase();
-          final bMonth = b['month'].toString().split(' ').first.toLowerCase();
-          
-          final aIdx = _indoMonthsFull.indexWhere((m) => m.toLowerCase() == aMonth);
-          final bIdx = _indoMonthsFull.indexWhere((m) => m.toLowerCase() == bMonth);
-          
-          return aIdx.compareTo(bIdx);
-        });
+          // Urutkan berdasarkan bulan (Januari -> Desember)
+          monthlyFiltered.sort((a, b) {
+            final aMonth = a['month'].toString().split(' ').first.toLowerCase();
+            final bMonth = b['month'].toString().split(' ').first.toLowerCase();
+            
+            final aIdx = _indoMonthsFull.indexWhere((m) => m.toLowerCase() == aMonth);
+            final bIdx = _indoMonthsFull.indexWhere((m) => m.toLowerCase() == bMonth);
+            
+            return aIdx.compareTo(bIdx);
+          });
 
-        // Simpan versi kronologis untuk chart
-        double totalPct = 0;
-        for (final m in monthlyFiltered) {
-          final double inc = (m['income'] as num?)?.toDouble() ?? 0.0;
-          final double exp = (m['expense'] as num?)?.toDouble() ?? 0.0;
-          final double sisa = inc - exp;
-          
-          double pct = 0.0;
-          if (inc > 0) {
-            pct = (sisa / inc) * 100;
-          } else if (sisa < 0) {
-            pct = -100.0;
+          // Simpan versi kronologis untuk chart
+          double totalPct = 0;
+          for (final m in monthlyFiltered) {
+            final double inc = (m['income'] as num?)?.toDouble() ?? 0.0;
+            final double exp = (m['expense'] as num?)?.toDouble() ?? 0.0;
+            final double sisa = inc - exp;
+            
+            double pct = 0.0;
+            if (inc > 0) {
+              pct = (sisa / inc) * 100;
+            } else if (sisa < 0) {
+              pct = -100.0;
+            }
+            tempSavingPoints.add(pct);
+            totalPct += pct;
           }
-          tempSavingPoints.add(pct);
-          totalPct += pct;
-        }
 
-        // Untuk list Rekap Bulanan di bawah: urutkan dari terbaru di atas
-        monthly = monthlyFiltered.reversed.toList();
-        tempAverage = monthlyFiltered.isNotEmpty ? totalPct / monthlyFiltered.length : 0;
+          // Untuk list Rekap Bulanan di bawah: urutkan dari terbaru di atas
+          monthly = monthlyFiltered.reversed.toList();
+          tempAverage = monthlyFiltered.isNotEmpty ? totalPct / monthlyFiltered.length : 0;
 
-      } catch (_) {}
+        } catch (_) {}
+      }
+
+      final int unread = await NotificationService.getUnreadCount();
+      final List<Map<String, dynamic>> targets = await _loadSavingsTargets();
+
+      if (mounted) {
+        setState(() {
+          _isInitialLoading = false;
+          _userRole = savedRole;
+          if (savedName != null && savedName.isNotEmpty) _userName = savedName;
+          _totalPemasukan = monthIncome;
+          _totalPengeluaran = monthExpense;
+          _sisaSaldo = monthIncome - monthExpense;
+          _recentExpenses = recent;
+          _monthlyData = monthly;
+          _savingPoints = tempSavingPoints;
+          _allTransactions = all;
+          _averageSavingPercentage = tempAverage;
+          _budgetLimit = savedLimit;
+          _unreadCount = unread;
+          _savingsTargets = targets;
+        });
+      }
+    } catch (_) {
+      // Pastikan loading state selalu selesai meski ada error
+      if (mounted) {
+        setState(() => _isInitialLoading = false);
+      }
     }
-
-    final int unread = await NotificationService.getUnreadCount();
-    final List<Map<String, dynamic>> targets = await _loadSavingsTargets();
-
-    setState(() {
-      _userRole = savedRole;
-      if (savedName != null && savedName.isNotEmpty) _userName = savedName;
-      _totalPemasukan = monthIncome;
-      _totalPengeluaran = monthExpense;
-      _sisaSaldo = monthIncome - monthExpense;
-      _recentExpenses = recent;
-      _monthlyData = monthly;
-      _savingPoints = tempSavingPoints;
-      _allTransactions = all;
-      _averageSavingPercentage = tempAverage;
-      _budgetLimit = savedLimit;
-      _unreadCount = unread;
-      _savingsTargets = targets;
-    });
   }
 
 
@@ -666,42 +677,121 @@ class _BerandaPageState extends State<BerandaPage> {
     }
   }
 
-  List<ParsedAllocation> _parseAllocations(String text) {
+  List<ParsedAllocation> _parseAllocations(
+    String text,
+    double totalIncomeAmount,
+    List<Map<String, dynamic>> existingTargets,
+  ) {
     final List<ParsedAllocation> allocations = [];
-    final lines = text.split(RegExp(r'[\n,]'));
-    
-    for (var line in lines) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty) continue;
+    final String textLower = text.toLowerCase().trim();
+
+    // Deteksi khusus jika ada niat membuat tabungan baru (kata kunci: buat/bikin/tambah/buatkan + tabungan)
+    final RegExp createTargetPattern = RegExp(
+      r'(?:buatkan|buat|bikin|tambah|tambahkan)(?:\s+saya)?\s+tabungan\s+(?:baru\s+)?(?:namanya\s+|bernama\s+)?(.+?)\s+(?:untuk\s+)?(?:nominal\s+awal|target|sasaran|sebesar|nominal)?\s*(\d+[\d.,\s]*(?:juta|jt|ribu|rb|ratus)?)',
+      caseSensitive: false
+    );
+    final createMatch = createTargetPattern.firstMatch(textLower);
+    if (createMatch != null) {
+      final String rawTarget = createMatch.group(1)!.trim();
+      final String rawAmount = createMatch.group(2)!.trim();
       
-      var cleanLine = trimmed
-          .replaceAll(RegExp(r'^[•\-\*\s]+'), '')
-          .replaceAll(RegExp(r'^alokasikan\s+', caseSensitive: false), '')
-          .replaceAll(RegExp(r'^untuk\s+', caseSensitive: false), '');
+      double? amount = _extractAmountFromText(rawAmount);
+      if (amount != null && amount > 0) {
+        String cleanTargetName = rawTarget
+            .replaceAll(RegExp(r'^(untuk|ke|buat|nama|yaitu|dengan)\s+', caseSensitive: false), '')
+            .trim();
+            
+        if (cleanTargetName.isNotEmpty) {
+          // Jadikan Title Case agar rapi di UI
+          final titleCaseName = cleanTargetName.split(' ').map((word) {
+            if (word.isEmpty) return '';
+            return word[0].toUpperCase() + word.substring(1).toLowerCase();
+          }).join(' ');
           
-      final parts = cleanLine.split(RegExp(r'\s+(?:ke|untuk)\s+', caseSensitive: false));
-      if (parts.length >= 2) {
-        final amountPart = parts[0].trim();
-        final targetPart = parts[1].trim();
-        
-        double finalAmount = 0;
-        final amountClean = amountPart.toLowerCase().replaceAll(RegExp(r'[^\d\.\,a-z]'), '');
-        
-        double multiplier = 1;
-        if (amountClean.contains('juta')) {
-          multiplier = 1000000;
-        } else if (amountClean.contains('ribu') || amountClean.contains('rb')) {
-          multiplier = 1000;
-        }
-        
-        final double? numVal = double.tryParse(amountClean.replaceAll(RegExp(r'[a-z\s]+'), '').replaceAll(',', '.'));
-        if (numVal != null) {
-          finalAmount = numVal * multiplier;
-          allocations.add(ParsedAllocation(targetPart, finalAmount));
+          allocations.add(ParsedAllocation(titleCaseName, amount));
+          return allocations;
         }
       }
     }
+
+    // 1. Cek apakah user memilih berdasarkan nomor urut (contoh: "1", "2", "3", "pilih 1", "nomor 2")
+    final RegExp indexPattern = RegExp(r'^(?:pilih\s+|nomor\s+|no\.\s*|#)?(\d+)(?:\s+.*)?$');
+    final matchIndex = indexPattern.firstMatch(textLower);
+    if (matchIndex != null) {
+      final int idx = int.parse(matchIndex.group(1)!) - 1;
+      if (idx >= 0 && idx < existingTargets.length) {
+        final targetName = existingTargets[idx]['name'] as String;
+        double targetAmount = totalIncomeAmount;
+        final double? parsedAmount = _extractAmountFromText(textLower);
+        if (parsedAmount != null && parsedAmount > 0) {
+          targetAmount = parsedAmount;
+        }
+        allocations.add(ParsedAllocation(targetName, targetAmount));
+        return allocations;
+      }
+    }
+
+    // 2. Cek apakah pesan mencocokkan nama tabungan terdaftar (contoh: "Laptop", "Dana Darurat")
+    for (int i = 0; i < existingTargets.length; i++) {
+      final String targetName = existingTargets[i]['name'] as String;
+      final String nameLower = targetName.toLowerCase();
+      if (textLower.contains(nameLower)) {
+        double targetAmount = totalIncomeAmount;
+        if (!textLower.contains('semua') && !textLower.contains('full')) {
+          final double? parsedAmount = _extractAmountFromText(textLower);
+          if (parsedAmount != null && parsedAmount > 0) {
+            targetAmount = parsedAmount;
+          }
+        }
+        allocations.add(ParsedAllocation(targetName, targetAmount));
+        return allocations;
+      }
+    }
+
+    // 3. Fallback parser standar: Misal "2 juta ke Laptop", "100rb untuk Dana Darurat"
+    final lines = text.split(RegExp(r'[\n,]'));
+    for (var line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+
+      var cleanLine = trimmed
+          .replaceAll(RegExp(r'^[•\-\*\s]+'), '')
+          .replaceAll(RegExp(r'^(?:alokasikan|masukkan|masukan|simpan)\s+', caseSensitive: false), '')
+          .replaceAll(RegExp(r'^untuk\s+', caseSensitive: false), '');
+
+      final parts = cleanLine.split(RegExp(r'\s+(?:ke|untuk|di|pada)\s+', caseSensitive: false));
+      if (parts.length >= 2) {
+        final amountPart = parts[0].trim();
+        var targetPart = parts[1].trim();
+
+        final int? numIdx = int.tryParse(targetPart);
+        if (numIdx != null && numIdx >= 1 && numIdx <= existingTargets.length) {
+          targetPart = existingTargets[numIdx - 1]['name'] as String;
+        }
+
+        double finalAmount = _extractAmountFromText(amountPart) ?? totalIncomeAmount;
+        allocations.add(ParsedAllocation(targetPart, finalAmount));
+      }
+    }
+
     return allocations;
+  }
+
+  double? _extractAmountFromText(String text) {
+    final amountClean = text.toLowerCase().replaceAll(RegExp(r'[^\d\.\,a-z]'), '');
+    double multiplier = 1;
+    if (amountClean.contains('juta') || amountClean.contains('jt')) {
+      multiplier = 1000000;
+    } else if (amountClean.contains('ribu') || amountClean.contains('rb')) {
+      multiplier = 1000;
+    }
+
+    final String numericOnly = amountClean.replaceAll(RegExp(r'[a-z\s]+'), '').replaceAll(',', '.');
+    final double? numVal = double.tryParse(numericOnly);
+    if (numVal != null && numVal > 0) {
+      return numVal * multiplier;
+    }
+    return null;
   }
 
   String _formatRupiahMentah(double val) {
@@ -758,15 +848,54 @@ class _BerandaPageState extends State<BerandaPage> {
             _pendingIncomeAmount = amount;
             _pendingIncomeTitle = title;
             _pendingAllocations = [];
+
+            // Muat target tabungan terbaru pengguna
+            _savingsTargets = await _loadSavingsTargets();
             
-            aiReply = "Saya mencatat Anda menerima pemasukan sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah sebagian dana ingin dialokasikan ke tabungan?\n\nJika ya, cukup ketik seperti:\n• Alokasikan 2 juta ke Laptop\n• 1 juta untuk Dana Darurat\n• 500 ribu ke Liburan Bali\n\nJika tidak ingin mengalokasikan, balas 'Tidak'.";
+            String tabunganListStr = "";
+            if (_savingsTargets.isNotEmpty) {
+              tabunganListStr = "Daftar tabungan Anda saat ini:\n";
+              for (int i = 0; i < _savingsTargets.length; i++) {
+                final t = _savingsTargets[i];
+                final name = t['name'] ?? 'Tabungan';
+                final current = (t['currentAmount'] as num?)?.toDouble() ?? 0.0;
+                final target = (t['targetAmount'] as num?)?.toDouble() ?? 0.0;
+                tabunganListStr += "${i + 1}. $name (Terkumpul: Rp${_formatRupiahMentah(current)} / Rp${_formatRupiahMentah(target)})\n";
+              }
+            } else {
+              tabunganListStr = "(Belum ada target tabungan terdaftar)\n";
+            }
+            
+            aiReply = "Saya mencatat Anda menerima pemasukan sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah Anda ingin memasukkan/mengalokasikan dana ini ke tabungan?\n\n$tabunganListStr\nCara memilih tabungan:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas 'Tidak' jika ingin menyimpan langsung ke Saldo Utama tanpa alokasi tabungan.";
           } else {
-            _assistantState = 2;
-            _pendingIncomeAmount = amount;
-            _pendingIncomeTitle = title;
-            _pendingAllocations = [];
-            
-            aiReply = "Saya mendeteksi Anda melakukan pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod.\n\nApakah Anda setuju untuk menyimpan transaksi ini? (Ya / Tidak)";
+            // PENGELUARAN: Langsung simpan otomatis tanpa validasi Ya/Tidak
+            final String desc = imageToUpload != null
+                ? 'Dicatat otomatis oleh Asisten AI\n[IMAGE_PATH]:${imageToUpload.path}'
+                : 'Dicatat otomatis oleh Asisten AI';
+
+            try {
+              final response = await ApiService.createTransaction(
+                type: 'expense',
+                amount: amount,
+                category: 'Belanja|$title',
+                description: desc,
+                date: DateTime.now().toIso8601String(),
+                imageFile: imageToUpload,
+              );
+
+              if (response['status'] == 'success') {
+                await _loadAllData();
+                final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
+                aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸";
+              } else {
+                aiReply = "Gagal menyimpan pengeluaran '$title' ke server. Silakan coba lagi.";
+              }
+            } catch (e) {
+              aiReply = "Gagal menyimpan pengeluaran: $e";
+            }
+
+            _assistantState = 0;
+            _pendingTransactionImagePath = null;
           }
         } else {
           final historyList = messages.take(messages.length - 1).toList();
@@ -780,7 +909,11 @@ class _BerandaPageState extends State<BerandaPage> {
           
           aiReply = "Baik, pemasukan sebesar Rp${_formatRupiahMentah(_pendingIncomeAmount)} untuk '$_pendingIncomeTitle' akan disimpan tanpa alokasi tabungan.\n\nApakah Anda setuju untuk menyimpan transaksi ini sekarang? (Ya / Tidak)";
         } else {
-          final allocations = _parseAllocations(text);
+          // Pastikan target tabungan terbaru telah dimuat
+          if (_savingsTargets.isEmpty) {
+            _savingsTargets = await _loadSavingsTargets();
+          }
+          final allocations = _parseAllocations(text, _pendingIncomeAmount, _savingsTargets);
           if (allocations.isNotEmpty) {
             _pendingAllocations = allocations;
             
@@ -798,7 +931,21 @@ class _BerandaPageState extends State<BerandaPage> {
               _pendingNewTargetName = unregisteredTarget;
               
               final allocVal = allocations.firstWhere((a) => a.targetName == unregisteredTarget).amount;
-              _pendingNewTargetAmount = allocVal * 2;
+              
+              // Ekstrak nominal target secara dinamis dari teks input
+              double targetAmount = allocVal * 2; // Default kelipatan 2 jika tidak ditentukan
+              final RegExp targetReg = RegExp(
+                r'(?:nominal\s+awal|target|sasaran|sebesar|nominal)\s+(\d+[\d.,\s]*(?:juta|jt|ribu|rb|ratus)?)',
+                caseSensitive: false
+              );
+              final targetMatch = targetReg.firstMatch(textLower);
+              if (targetMatch != null) {
+                final extractedTarget = _extractAmountFromText(targetMatch.group(1)!);
+                if (extractedTarget != null && extractedTarget > 0) {
+                  targetAmount = extractedTarget;
+                }
+              }
+              _pendingNewTargetAmount = targetAmount;
               
               aiReply = "Target tabungan '$unregisteredTarget' belum terdaftar di aplikasi Anda.\n\nApakah Anda ingin saya membuat target baru '$unregisteredTarget' dengan sasaran Rp${_formatRupiahMentah(_pendingNewTargetAmount)}? (Ya / Tidak)";
             } else {
@@ -819,7 +966,7 @@ class _BerandaPageState extends State<BerandaPage> {
               }
             }
           } else {
-            aiReply = "Maaf, saya tidak mengerti format alokasi Anda. Silakan ketik seperti:\n• 1 juta ke Dana Darurat\n\nAtau balas 'Tidak' jika ingin menyimpan pemasukan tanpa alokasi.";
+            aiReply = "Maaf, saya tidak mengerti pilihan tabungan Anda. Silakan sebutkan nama atau nomor tabungan (contoh: '2 juta ke Laptop' atau '1 ke Dana Darurat').\n\nAtau balas 'Tidak' jika ingin menyimpan pemasukan tanpa alokasi.";
           }
         }
       } else if (_assistantState == 2) {
@@ -1926,6 +2073,101 @@ class _BerandaPageState extends State<BerandaPage> {
   }
 
   Widget _buildBodyContent() {
+    // Tampilkan loading screen saat data pertama kali dimuat setelah login
+    if (_isInitialLoading) {
+      final bool isDarkMode = isDarkModeNotifier.value;
+      final Color bgColor = isDarkMode ? const Color(0xFF0B1528) : const Color(0xFFF7F9FC);
+      final Color cardColor = isDarkMode ? const Color(0xFF13223C) : Colors.white;
+      final Color shimmerBase = isDarkMode ? const Color(0xFF1A2E50) : const Color(0xFFE8EDF2);
+
+      return Container(
+        color: bgColor,
+        child: SafeArea(
+          child: Column(
+            children: [
+              // Header skeleton
+              Container(
+                width: double.infinity,
+                height: 180,
+                color: isDarkMode ? const Color(0xFF061A33) : const Color(0xFF03254C),
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        _shimmerBox(40, 40, shimmerBase, isCircle: true),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _shimmerBox(120, 12, shimmerBase),
+                            const SizedBox(height: 8),
+                            _shimmerBox(80, 10, shimmerBase),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    _shimmerBox(160, 32, shimmerBase),
+                    const SizedBox(height: 8),
+                    _shimmerBox(100, 14, shimmerBase),
+                  ],
+                ),
+              ),
+              // Cards skeleton
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: _shimmerCard(cardColor, shimmerBase)),
+                        const SizedBox(width: 12),
+                        Expanded(child: _shimmerCard(cardColor, shimmerBase)),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    _shimmerCard(cardColor, shimmerBase, height: 80),
+                    const SizedBox(height: 16),
+                    _shimmerCard(cardColor, shimmerBase, height: 60),
+                    const SizedBox(height: 16),
+                    _shimmerCard(cardColor, shimmerBase, height: 60),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              // Loading indicator bawah
+              Padding(
+                padding: const EdgeInsets.only(bottom: 24),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Memuat data...',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: isDarkMode ? Colors.white54 : Colors.black38,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return IndexedStack(
       index: _currentIndex,
       children: [
@@ -1936,6 +2178,48 @@ class _BerandaPageState extends State<BerandaPage> {
       ],
     );
   }
+
+  // Helper widget: kotak shimmer skeleton
+  Widget _shimmerBox(double width, double height, Color color, {bool isCircle = false}) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.5),
+        borderRadius: isCircle ? BorderRadius.circular(width / 2) : BorderRadius.circular(6),
+      ),
+    );
+  }
+
+  // Helper widget: kartu shimmer skeleton
+  Widget _shimmerCard(Color cardColor, Color shimmerBase, {double height = 100}) {
+    return Container(
+      width: double.infinity,
+      height: height,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _shimmerBox(80, 10, shimmerBase),
+          const SizedBox(height: 10),
+          _shimmerBox(140, 14, shimmerBase),
+        ],
+      ),
+    );
+  }
+
 
   Widget _buildHomeContent() {
     final double statusBarHeight = MediaQuery.of(context).padding.top;

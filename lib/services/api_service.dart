@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,7 +11,7 @@ class ApiService {
   // IP 10.0.2.2 digunakan oleh Android Emulator untuk mengakses localhost PC host.
   // Jika Anda menggunakan iOS Simulator, Anda dapat menggantinya ke 'http://localhost:8000/api'.
   // Jika menggunakan HP Fisik asli, ganti ke 'http://<IP-Komputer-Anda>:8000/api'.
-  static const String baseUrl = 'https://rheba-scrupulous-unsolvably.ngrok-free.dev/api';
+  static const String baseUrl = 'http://103.247.8.88/api';
 
   // [SECURITY FIX #1] HMAC secret tidak lagi hardcoded.
   // Gunakan: flutter run --dart-define=HMAC_SECRET=M_walletku_Secret_HMAC_Key_2026!
@@ -29,17 +30,40 @@ class ApiService {
 
   // Helper: Baca token dari Secure Storage
   static Future<String?> _getSecureToken() async {
-    return await _secureStorage.read(key: 'auth_token');
+    try {
+      return await _secureStorage.read(key: 'auth_token');
+    } catch (e) {
+      debugPrint('Error reading secure token: $e. Resetting secure storage.');
+      try {
+        await _secureStorage.deleteAll();
+      } catch (_) {}
+      return null;
+    }
   }
 
   // Helper: Simpan token ke Secure Storage
   static Future<void> _saveSecureToken(String token) async {
-    await _secureStorage.write(key: 'auth_token', value: token);
+    try {
+      await _secureStorage.write(key: 'auth_token', value: token);
+    } catch (e) {
+      debugPrint('Error writing secure token: $e. Resetting secure storage and retrying.');
+      try {
+        await _secureStorage.deleteAll();
+        await _secureStorage.write(key: 'auth_token', value: token);
+      } catch (_) {}
+    }
   }
 
   // Helper: Hapus token dari Secure Storage
   static Future<void> _deleteSecureToken() async {
-    await _secureStorage.delete(key: 'auth_token');
+    try {
+      await _secureStorage.delete(key: 'auth_token');
+    } catch (e) {
+      debugPrint('Error deleting secure token: $e. Resetting secure storage.');
+      try {
+        await _secureStorage.deleteAll();
+      } catch (_) {}
+    }
   }
 
   static Future<Map<String, String>> _signedHeaders({String? body, String? token}) async {
@@ -514,10 +538,15 @@ class ApiService {
   // --- SINKRONISASI TOKEN FCM DENGAN SIGNATURE HMAC ---
   static Future<bool> syncFcmTokenToServer(String fcmToken) async {
     try {
+      final token = await _getSecureToken();
+      if (token == null || token.isEmpty) {
+        debugPrint("FCM Sync dibatalkan: User belum terautentikasi.");
+        return false;
+      }
       final String requestBody = jsonEncode({'fcm_token': fcmToken});
       final response = await http.post(
         Uri.parse('$baseUrl/profile/fcm-token'),
-        headers: await _signedHeaders(body: requestBody),
+        headers: await _signedHeaders(body: requestBody, token: token),
         body: requestBody,
       ).timeout(const Duration(seconds: 5));
 
@@ -538,8 +567,41 @@ class ApiService {
     required String category,
     required String? description,
     required String date,
+    File? imageFile,
   }) async {
     try {
+      if (imageFile != null) {
+        final uri = Uri.parse('$baseUrl/transactions');
+        final request = http.MultipartRequest('POST', uri);
+
+        final token = await _getSecureToken();
+        if (token != null) {
+          request.headers['Authorization'] = 'Bearer $token';
+        }
+        request.headers['Accept'] = 'application/json';
+        request.headers['ngrok-skip-browser-warning'] = '69420';
+
+        request.fields['type'] = type;
+        request.fields['amount'] = amount.toString();
+        request.fields['category'] = category;
+        request.fields['description'] = description ?? '';
+        request.fields['date'] = date;
+
+        request.files.add(
+          await http.MultipartFile.fromPath('proof_image', imageFile.path),
+        );
+
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+        final response = await http.Response.fromStream(streamedResponse);
+        final data = jsonDecode(response.body);
+
+        if (response.statusCode == 201 || response.statusCode == 200) {
+          return data;
+        } else {
+          throw Exception(data['message'] ?? 'Gagal menyimpan transaksi beserta foto.');
+        }
+      }
+
       final String requestBody = jsonEncode({
         'type': type,
         'amount': amount,
