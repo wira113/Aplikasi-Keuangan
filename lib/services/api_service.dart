@@ -113,7 +113,7 @@ class ApiService {
         Uri.parse('$baseUrl/register'),
         headers: await _signedHeaders(body: requestBody),
         body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body);
 
@@ -148,7 +148,7 @@ class ApiService {
         Uri.parse('$baseUrl/login'),
         headers: await _signedHeaders(body: requestBody),
         body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body);
 
@@ -242,6 +242,30 @@ class ApiService {
     return await _getSecureToken();
   }
 
+  // Verifikasi token ke backend — return true jika akun masih ada & valid
+  // Digunakan saat cold start untuk mencegah auto-login akun yang sudah dihapus
+  static Future<bool> verifySession() async {
+    final String? token = await _getSecureToken();
+    if (token == null || token.isEmpty) return false;
+
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/profile'),
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 5));
+
+      // 200 = akun valid, lanjutkan auto-login
+      // 401/403 = token tidak valid / akun dihapus → logout paksa
+      return response.statusCode == 200;
+    } catch (_) {
+      // Timeout atau no internet → anggap session masih valid (offline mode)
+      return true;
+    }
+  }
+
   // --- HAPUS AKUN USER ---
   static Future<void> deleteAccount() async {
     final String? token = await _getSecureToken();
@@ -250,30 +274,23 @@ class ApiService {
       throw Exception('Sesi tidak valid. Silakan login ulang.');
     }
 
-    try {
-      final response = await http.delete(
-        Uri.parse('$baseUrl/account'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 10));
+    // [STEP 1] Kirim request DELETE ke backend DULU
+    // Harus berhasil sebelum data lokal dibersihkan
+    final response = await http.delete(
+      Uri.parse('$baseUrl/account'),
+      headers: await _signedHeaders(token: token), // Pakai HMAC signed headers
+    ).timeout(const Duration(seconds: 8));
 
+    if (response.statusCode != 200) {
       final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200) {
-        // Bersihkan semua data lokal setelah berhasil hapus akun
-        await SocialAuthService.logoutAllProviders();
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.clear(); // Hapus semua SharedPreferences
-        await _deleteSecureToken();
-      } else {
-        throw Exception(data['message'] ?? 'Gagal menghapus akun.');
-      }
-    } catch (e) {
-      throw Exception(e.toString().replaceAll('Exception: ', ''));
+      throw Exception(data['message'] ?? 'Gagal menghapus akun dari server.');
     }
+
+    // [STEP 2] Backend berhasil hapus → baru clear semua data lokal
+    await SocialAuthService.logoutAllProviders();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.clear();
+    await _deleteSecureToken();
   }
 
   // --- REQUEST RESET PASSWORD (SEND OTP) ---
@@ -400,7 +417,7 @@ class ApiService {
         Uri.parse('$baseUrl/login-google'),
         headers: await _signedHeaders(body: requestBody),
         body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 8));
 
       final Map<String, dynamic> data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
 
@@ -568,6 +585,11 @@ class ApiService {
     required String? description,
     required String date,
     File? imageFile,
+    // Receipt scan fields (optional)
+    String? merchantName,
+    String? receiptJson,
+    String? receiptScanSource,
+    String? receiptConfidence,
   }) async {
     try {
       if (imageFile != null) {
@@ -586,12 +608,16 @@ class ApiService {
         request.fields['category'] = category;
         request.fields['description'] = description ?? '';
         request.fields['date'] = date;
+        if (merchantName != null) request.fields['merchant_name'] = merchantName;
+        if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
+        if (receiptScanSource != null) request.fields['receipt_scan_source'] = receiptScanSource;
+        if (receiptConfidence != null) request.fields['receipt_confidence'] = receiptConfidence;
 
         request.files.add(
-          await http.MultipartFile.fromPath('proof_image', imageFile.path),
+          await http.MultipartFile.fromPath('receipt_image', imageFile.path),
         );
 
-        final streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
         final response = await http.Response.fromStream(streamedResponse);
         final data = jsonDecode(response.body);
 
@@ -600,6 +626,30 @@ class ApiService {
         } else {
           throw Exception(data['message'] ?? 'Gagal menyimpan transaksi beserta foto.');
         }
+      }
+
+      // Jika ada receipt fields tapi tidak ada imageFile, tetap kirim via multipart
+      if (receiptJson != null || merchantName != null) {
+        final uri = Uri.parse('$baseUrl/transactions');
+        final request = http.MultipartRequest('POST', uri);
+        final token = await _getSecureToken();
+        if (token != null) request.headers['Authorization'] = 'Bearer $token';
+        request.headers['Accept'] = 'application/json';
+        request.headers['ngrok-skip-browser-warning'] = '69420';
+        request.fields['type'] = type;
+        request.fields['amount'] = amount.toString();
+        request.fields['category'] = category;
+        request.fields['description'] = description ?? '';
+        request.fields['date'] = date;
+        if (merchantName != null) request.fields['merchant_name'] = merchantName;
+        if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
+        if (receiptScanSource != null) request.fields['receipt_scan_source'] = receiptScanSource;
+        if (receiptConfidence != null) request.fields['receipt_confidence'] = receiptConfidence;
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+        final response = await http.Response.fromStream(streamedResponse);
+        final data = jsonDecode(response.body);
+        if (response.statusCode == 201 || response.statusCode == 200) return data;
+        throw Exception(data['message'] ?? 'Gagal menyimpan transaksi.');
       }
 
       final String requestBody = jsonEncode({
@@ -709,12 +759,18 @@ class ApiService {
             }
           }
 
+          // Ambil paymentMethod jika tersimpan atau fallback ke Transfer/Cash berdasarkan deskripsi
+          String paymentMethod = item['payment_method'] ?? 'Transfer';
+          if (description.toLowerCase().contains('cash') || description.toLowerCase().contains('tunai')) {
+            paymentMethod = 'Cash';
+          }
+
           return {
-            'id': item['id'], // Simpan ID database agar bisa di-update/delete nanti
+            'id': item['id'],
             'iconCodePoint': iconData.codePoint,
             'iconFontFamily': iconData.fontFamily ?? 'MaterialIcons',
             'iconColorValue': iconColor.toARGB32(),
-            'bgColorValue': iconColor.withAlpha(20).toARGB32(), // Simpan warna semi-transparan untuk latar belakang ikon
+            'bgColorValue': iconColor.withAlpha(20).toARGB32(),
             'title': title,
             'time': timeStr,
             'amount': formattedAmount,
@@ -722,18 +778,22 @@ class ApiService {
             'dateGroup': dateGroup,
             'numericAmount': amount,
             'description': description,
-            'paymentMethod': 'Cash',
+            'paymentMethod': paymentMethod,
             'date': formattedDate,
+            // Receipt fields dari AI scan
+            'merchantName': item['merchant_name'],
+            'receiptImageUrl': item['receipt_image_url'],
+            'receiptJson': item['receipt_json'] != null ? jsonEncode(item['receipt_json']) : null,
+            'receiptScanSource': item['receipt_scan_source'],
+            'receiptConfidence': item['receipt_confidence'],
           };
         }).toList();
 
         await prefs.setString('transactions_json', jsonEncode(convertedList));
-      } else {
-        // Hapus cache lokal jika transaksi kosong (misal setelah hapus akun)
-        await prefs.remove('transactions_json');
       }
     } catch (e) {
       // offline mode fallback
+      debugPrint("Offline mode fallback: $e");
     }
   }
 
@@ -850,6 +910,31 @@ class ApiService {
         throw Exception(data['message'] ?? 'Gagal menganalisis kalimat transaksi.');
       }
     } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // --- SCAN RECEIPT WITH AI ---
+  static Future<Map<String, dynamic>> scanReceipt(String imageBase64) async {
+    try {
+      final String requestBody = jsonEncode({
+        'image_base64': imageBase64,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/ai/scan-receipt'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 90));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && data['data'] != null) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      } else {
+        throw Exception(data['message'] ?? 'Gagal menganalisis struk. Coba lagi.');
+      }
+    } on Exception catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
     }
   }

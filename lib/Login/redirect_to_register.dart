@@ -21,14 +21,22 @@ class _RedirectToRegisterPageState extends State<RedirectToRegisterPage> {
   Future<void> _handleGoogleSignUp() async {
     setState(() => _isLoading = true);
     try {
-      final idToken = await SocialAuthService.loginWithGoogle();
+      debugPrint('[RegisterUI] Memulai _handleGoogleSignUp...');
+      final googleData = await SocialAuthService.loginWithGoogle();
       
-      if (idToken == null) {
+      if (googleData == null) {
+        debugPrint('[RegisterUI] googleData NULL (Pengguna batal pilih akun).');
         setState(() => _isLoading = false);
         return;
       }
 
+      final idToken = googleData['idToken']!;
+      final googleName = googleData['name'] ?? '';
+      final googleEmail = googleData['email'] ?? '';
+
+      debugPrint('[RegisterUI] Mengirim idToken mode register ke backend...');
       final result = await ApiService.loginGoogleBackend(idToken, mode: 'register');
+      debugPrint('[RegisterUI] Respons Backend: $result');
       
       // Jika status adalah need_password, arahkan ke halaman RegisterGooglePage
       if (result['status'] == 'need_password') {
@@ -39,8 +47,8 @@ class _RedirectToRegisterPageState extends State<RedirectToRegisterPage> {
             MaterialPageRoute(
               builder: (context) => RegisterGooglePage(
                 idToken: idToken,
-                email: result['email'] ?? '',
-                initialName: result['name'] ?? '',
+                email: result['email'] ?? googleEmail,
+                initialName: result['name'] ?? googleName,
               ),
             ),
           );
@@ -79,7 +87,9 @@ class _RedirectToRegisterPageState extends State<RedirectToRegisterPage> {
           (route) => false,
         );
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      debugPrint('[RegisterUI] 💥 Exception pada _handleGoogleSignUp: $e');
+      debugPrint('[RegisterUI] StackTrace:\n$stackTrace');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

@@ -7,6 +7,7 @@ import '../services/social_auth_service.dart';
 import '../responsive_helper.dart';
 import 'redirect_to_register.dart';
 import 'forgot_password_page.dart';
+import 'register_google.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -221,11 +222,26 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
 
   Future<void> _handleGoogleSignIn() async {
     setState(() => _isLoading = true);
+    String? googleName;
+    String? googleEmail;
+    String? idToken;
     try {
-      final idToken = await SocialAuthService.loginWithGoogle();
-      if (idToken == null) { setState(() => _isLoading = false); return; }
+      debugPrint('[LoginUI] Memulai _handleGoogleSignIn...');
+      final googleData = await SocialAuthService.loginWithGoogle();
 
+      if (googleData == null) {
+        debugPrint('[LoginUI] googleData NULL (Pengguna batal pilih akun). Membatalkan alur.');
+        return;
+      }
+
+      idToken = googleData['idToken']!;
+      googleName = googleData['name'] ?? '';
+      googleEmail = googleData['email'] ?? '';
+
+      debugPrint('[LoginUI] Mengirim idToken ke ApiService.loginGoogleBackend...');
       final result = await ApiService.loginGoogleBackend(idToken);
+      debugPrint('[LoginUI] Respons Backend: $result');
+
       final user = result['user'];
       final String role = (user != null ? user['role'] : 'user') ?? 'user';
 
@@ -239,10 +255,16 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
         );
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const BerandaPage()));
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      debugPrint('[LoginUI] 💥 Exception tertangkap pada _handleGoogleSignIn: $e');
+      debugPrint('[LoginUI] StackTrace:\n$stackTrace');
+
       final errorMsg = e.toString().toLowerCase();
       if (errorMsg.contains('not found') || errorMsg.contains('belum terdaftar') ||
-          errorMsg.contains('tidak ditemukan') || errorMsg.contains('register') || errorMsg.contains('404')) {
+          errorMsg.contains('tidak ditemukan') || errorMsg.contains('register') || errorMsg.contains('404') ||
+          errorMsg.contains('unauthenticated') || errorMsg.contains('user not found') ||
+          errorMsg.contains('account not found') || errorMsg.contains('no account') ||
+          errorMsg.contains('deleted') || errorMsg.contains('hapus') || errorMsg.contains('dihapus')) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -251,15 +273,41 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
               duration: Duration(seconds: 2),
             ),
           );
-          await Future.delayed(const Duration(milliseconds: 1800));
-          if (mounted) {
+          await Future.delayed(const Duration(milliseconds: 1200));
+          if (mounted && idToken != null) {
+            // Langsung buka RegisterGooglePage: nama & email sudah terisi otomatis!
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => RegisterGooglePage(
+                  idToken: idToken!,
+                  email: googleEmail ?? '',
+                  initialName: googleName ?? '',
+                ),
+              ),
+            );
+          } else if (mounted) {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const RedirectToRegisterPage()));
           }
+        }
+      } else if (errorMsg.contains('timeout') || errorMsg.contains('timeoutexception') ||
+                 errorMsg.contains('future not completed') || errorMsg.contains('connection')) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Server lambat merespons. Periksa koneksi internet dan coba lagi.'),
+              backgroundColor: Color(0xFFE67E22),
+              duration: Duration(seconds: 3),
+            ),
+          );
         }
       } else {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(e.toString()), backgroundColor: const Color(0xFFE74C3C)),
+            SnackBar(
+              content: Text('Login Google gagal. Silakan coba lagi.'),
+              backgroundColor: const Color(0xFFE74C3C),
+            ),
           );
         }
       }
@@ -291,7 +339,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     } catch (e) {
       final errorMsg = e.toString().toLowerCase();
       if (errorMsg.contains('not found') || errorMsg.contains('belum terdaftar') ||
-          errorMsg.contains('tidak ditemukan') || errorMsg.contains('register') || errorMsg.contains('404')) {
+          errorMsg.contains('tidak ditemukan') || errorMsg.contains('register') || errorMsg.contains('404') ||
+          errorMsg.contains('unauthenticated') || errorMsg.contains('user not found') ||
+          errorMsg.contains('account not found') || errorMsg.contains('no account') ||
+          errorMsg.contains('deleted') || errorMsg.contains('hapus') || errorMsg.contains('dihapus')) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -305,10 +356,25 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const RedirectToRegisterPage()));
           }
         }
+      } else if (errorMsg.contains('timeout') || errorMsg.contains('timeoutexception') ||
+                 errorMsg.contains('future not completed') || errorMsg.contains('connection')) {
+        // Timeout / koneksi lambat → tampilkan pesan khusus
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Server lambat merespons. Periksa koneksi internet dan coba lagi.'),
+              backgroundColor: Color(0xFFE67E22),
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
       } else {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(e.toString()), backgroundColor: const Color(0xFFE74C3C)),
+            SnackBar(
+              content: Text('Login Facebook gagal. Silakan coba lagi.'),
+              backgroundColor: const Color(0xFFE74C3C),
+            ),
           );
         }
       }

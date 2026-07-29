@@ -11,6 +11,7 @@ import '../services/icon_helper.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart'; // Tambahkan ini
 import '../responsive_helper.dart';
+import '../beranda/receipt_detail_page.dart'; // Receipt detail page
 
 class TransaksiPage extends StatefulWidget {
   const TransaksiPage({super.key});
@@ -23,8 +24,66 @@ class TransaksiPageState extends State<TransaksiPage> {
   // State untuk berpindah grafik: true = Pengeluaran, false = Pemasukan
   bool _showExpenseChart = true;
 
-  // State untuk filter bulan: 'Semua', 'Juli 2026', 'Juni 2026'
-  String _selectedMonthFilter = 'Semua';
+  // State untuk filter bulan (Default: Bulan saat ini, misal: 'Juli 2026')
+  String _selectedMonthFilter = '';
+
+  String get _currentMonthLabel {
+    const monthNames = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    ];
+    final now = DateTime.now();
+    return '${monthNames[now.month - 1]} ${now.year}';
+  }
+
+  List<String> get _availableMonthFilters {
+    final List<String> filters = ['Semua'];
+    const monthNames = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    ];
+    final currentLabel = _currentMonthLabel;
+    final Set<String> monthsSet = {currentLabel};
+
+    for (var tx in _transactions) {
+      final dateStr = tx.date.trim();
+      final dateGroupStr = tx.dateGroup.trim();
+
+      if (dateGroupStr == 'Hari Ini' || dateGroupStr == 'Kemarin') {
+        monthsSet.add(currentLabel);
+      } else {
+        final parsedIso = DateTime.tryParse(dateStr);
+        if (parsedIso != null) {
+          monthsSet.add('${monthNames[parsedIso.month - 1]} ${parsedIso.year}');
+        } else {
+          final parts = dateStr.split(' ');
+          if (parts.length >= 3) {
+            final monthStr = parts[parts.length - 2];
+            final yearStr = parts.last;
+            monthsSet.add('$monthStr $yearStr');
+          }
+        }
+      }
+    }
+
+    final sortedMonths = monthsSet.toList();
+    sortedMonths.sort((a, b) {
+      final aParts = a.split(' ');
+      final bParts = b.split(' ');
+      if (aParts.length >= 2 && bParts.length >= 2) {
+        final aMonthIdx = monthNames.indexWhere((m) => m.toLowerCase() == aParts[0].toLowerCase());
+        final bMonthIdx = monthNames.indexWhere((m) => m.toLowerCase() == bParts[0].toLowerCase());
+        final aYear = int.tryParse(aParts[1]) ?? 0;
+        final bYear = int.tryParse(bParts[1]) ?? 0;
+        if (aYear != bYear) return bYear.compareTo(aYear);
+        return bMonthIdx.compareTo(aMonthIdx);
+      }
+      return 0;
+    });
+
+    filters.addAll(sortedMonths);
+    return filters;
+  }
 
   // State untuk menyimpan item transaksi yang sedang di-expand dropdown-nya
   final Set<TransactionItem> _expandedItems = {};
@@ -35,6 +94,7 @@ class TransaksiPageState extends State<TransaksiPage> {
   @override
   void initState() {
     super.initState();
+    _selectedMonthFilter = _currentMonthLabel;
     loadTransactions();
   }
 
@@ -237,30 +297,36 @@ class TransaksiPageState extends State<TransaksiPage> {
     final double maxContentWidth = isWideLayout ? 1100.0 : ResponsiveHelper.contentMaxWidth(context);
 
     // Filter list transaksi berdasarkan filter bulan yang dipilih
-    final List<TransactionItem> filteredTransactions = _transactions.where((
-      tx,
-    ) {
+    final List<TransactionItem> filteredTransactions = _transactions.where((tx) {
       if (_selectedMonthFilter == 'Semua') return true;
 
-      final dateGroupLower = tx.dateGroup.toLowerCase();
-      final dateLower = tx.date.toLowerCase();
+      final dateStr = tx.date.trim();
+      final dateGroupStr = tx.dateGroup.trim();
+      final currentLabel = _currentMonthLabel;
+      const monthNames = [
+        'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+        'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+      ];
 
-      if (_selectedMonthFilter == 'Juli 2026') {
-        return dateGroupLower.contains('hari ini') ||
-            dateGroupLower.contains('kemarin') ||
-            dateGroupLower.contains('juli') ||
-            dateGroupLower.contains('jul') ||
-            dateLower.contains('juli') ||
-            dateLower.contains('jul');
+      String txMonthLabel = currentLabel;
+
+      if (dateGroupStr == 'Hari Ini' || dateGroupStr == 'Kemarin') {
+        txMonthLabel = currentLabel;
+      } else {
+        final parsedIso = DateTime.tryParse(dateStr);
+        if (parsedIso != null) {
+          txMonthLabel = '${monthNames[parsedIso.month - 1]} ${parsedIso.year}';
+        } else {
+          final parts = dateStr.split(' ');
+          if (parts.length >= 3) {
+            final monthStr = parts[parts.length - 2];
+            final yearStr = parts.last;
+            txMonthLabel = '$monthStr $yearStr';
+          }
+        }
       }
 
-      if (_selectedMonthFilter == 'Juni 2026') {
-        return (dateGroupLower.contains('juni') ||
-                dateGroupLower.contains('jun')) &&
-            !dateGroupLower.contains('juli');
-      }
-
-      return true;
+      return _selectedMonthFilter.toLowerCase() == txMonthLabel.toLowerCase();
     }).toList();
 
     // Mengelompokkan transaksi berdasarkan grup tanggal
@@ -403,11 +469,18 @@ class TransaksiPageState extends State<TransaksiPage> {
                                     decoration: BoxDecoration(color: Colors.white24, shape: BoxShape.circle),
                                     child: const Icon(Icons.filter_list, color: Colors.white, size: 20),
                                   ),
-                                  itemBuilder: (context) => [
-                                    PopupMenuItem(value: 'Semua', child: Text('Semua Bulan', style: TextStyle(color: isDarkMode ? Colors.white : Colors.black87))),
-                                    PopupMenuItem(value: 'Juli 2026', child: Text('Juli 2026', style: TextStyle(color: isDarkMode ? Colors.white : Colors.black87))),
-                                    PopupMenuItem(value: 'Juni 2026', child: Text('Juni 2026', style: TextStyle(color: isDarkMode ? Colors.white : Colors.black87))),
-                                  ],
+                                  itemBuilder: (context) => _availableMonthFilters.map((String monthLabel) {
+                                    return PopupMenuItem<String>(
+                                      value: monthLabel,
+                                      child: Text(
+                                        monthLabel == 'Semua' ? 'Semua Bulan' : monthLabel,
+                                        style: TextStyle(
+                                          color: isDarkMode ? Colors.white : Colors.black87,
+                                          fontWeight: _selectedMonthFilter == monthLabel ? FontWeight.bold : FontWeight.normal,
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
                                 ),
                               ],
                             ),
@@ -734,36 +807,18 @@ class TransaksiPageState extends State<TransaksiPage> {
                                           size: 20,
                                         ),
                                       ),
-                                      itemBuilder: (BuildContext context) =>
-                                          <PopupMenuEntry<String>>[
-                                            PopupMenuItem<String>(
-                                              value: 'Semua',
+                                      itemBuilder: (BuildContext context) => _availableMonthFilters.map((String monthLabel) {
+                                            return PopupMenuItem<String>(
+                                              value: monthLabel,
                                               child: Text(
-                                                'Semua Bulan',
+                                                monthLabel == 'Semua' ? 'Semua Bulan' : monthLabel,
                                                 style: TextStyle(
                                                   color: isDarkMode ? Colors.white : Colors.black87,
+                                                  fontWeight: _selectedMonthFilter == monthLabel ? FontWeight.bold : FontWeight.normal,
                                                 ),
                                               ),
-                                            ),
-                                            PopupMenuItem<String>(
-                                              value: 'Juli 2026',
-                                              child: Text(
-                                                'Juli 2026',
-                                                style: TextStyle(
-                                                  color: isDarkMode ? Colors.white : Colors.black87,
-                                                ),
-                                              ),
-                                            ),
-                                            PopupMenuItem<String>(
-                                              value: 'Juni 2026',
-                                              child: Text(
-                                                'Juni 2026',
-                                                style: TextStyle(
-                                                  color: isDarkMode ? Colors.white : Colors.black87,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
+                                            );
+                                          }).toList(),
                                     ),
                                   ],
                                 ),
@@ -1497,6 +1552,16 @@ class TransaksiPageState extends State<TransaksiPage> {
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
           onTap: () {
+            // Jika transaksi dari AI scan → buka halaman detail struk
+            if (item.receiptScanSource == 'ai_scan' && item.receiptJson != null) {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ReceiptDetailPage(transaction: item),
+                ),
+              );
+              return;
+            }
             setState(() {
               if (isExpanded) {
                 _expandedItems.remove(item);
@@ -1527,13 +1592,43 @@ class TransaksiPageState extends State<TransaksiPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            item.title,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: isDarkMode ? Colors.white : Colors.black87,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.title,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDarkMode ? Colors.white : Colors.black87,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (item.receiptScanSource == 'ai_scan') ...
+                                [
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF7C3AED).withAlpha(30),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: const Color(0xFF7C3AED).withAlpha(80),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      '🧾 Scan AI',
+                                      style: TextStyle(
+                                        color: Color(0xFF8B5CF6),
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                            ],
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -1892,6 +1987,12 @@ class TransactionItem {
   final String paymentMethod; // Metode pembayaran (misal: Cash, E-Wallet, Transfer)
   final String date; // Tanggal lengkap transaksi
   final String? imagePath; // Path file lokal atau URL bukti foto transaksi
+  // Receipt scan fields
+  final String? merchantName;
+  final String? receiptImageUrl;
+  final String? receiptJson; // JSON string dari AI scan
+  final String? receiptScanSource; // "ai_scan" | null
+  final String? receiptConfidence; // "HIGH" | "MEDIUM" | "LOW" | null
 
   TransactionItem({
     this.id,
@@ -1908,10 +2009,14 @@ class TransactionItem {
     this.paymentMethod = 'Cash',
     this.date = 'Hari Ini',
     this.imagePath,
+    this.merchantName,
+    this.receiptImageUrl,
+    this.receiptJson,
+    this.receiptScanSource,
+    this.receiptConfidence,
   });
 
   // ─── Serialisasi ke JSON untuk disimpan ke SharedPreferences ────────────────
-  // IconData tidak bisa di-encode langsung, gunakan codePoint sebagai int
   Map<String, dynamic> toJson() => {
     'id': id,
     'iconCodePoint': icon.codePoint,
@@ -1928,6 +2033,11 @@ class TransactionItem {
     'paymentMethod': paymentMethod,
     'date': date,
     'imagePath': imagePath,
+    'merchantName': merchantName,
+    'receiptImageUrl': receiptImageUrl,
+    'receiptJson': receiptJson,
+    'receiptScanSource': receiptScanSource,
+    'receiptConfidence': receiptConfidence,
   };
 
   factory TransactionItem.fromJson(Map<String, dynamic> json) {
@@ -1946,6 +2056,11 @@ class TransactionItem {
       paymentMethod: json['paymentMethod'] as String? ?? 'Cash',
       date: json['date'] as String? ?? 'Hari Ini',
       imagePath: json['imagePath'] as String?,
+      merchantName: json['merchantName'] as String?,
+      receiptImageUrl: json['receiptImageUrl'] as String?,
+      receiptJson: json['receiptJson'] as String?,
+      receiptScanSource: json['receiptScanSource'] as String?,
+      receiptConfidence: json['receiptConfidence'] as String?,
     );
   }
 }

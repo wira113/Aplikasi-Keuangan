@@ -50,17 +50,22 @@ class _BerandaPageState extends State<BerandaPage> {
   bool _isTransactionInMonthAndYear(Map<String, dynamic> t, int selectedMonth, int selectedYear) {
     final String dateStr = (t['date'] as String? ?? '').trim();
     
+    // Jika dipilih 0 ("Semua Bulan"), tampilkan semua transaksi di tahun terpilih
     if (selectedMonth == 0) {
       if (dateStr == 'Hari Ini' || dateStr == 'Kemarin') {
         final now = DateTime.now();
         return now.year == selectedYear;
+      }
+      final DateTime? parsed = DateTime.tryParse(dateStr);
+      if (parsed != null) {
+        return parsed.year == selectedYear;
       }
       final parts = dateStr.split(' ');
       if (parts.length >= 3) {
         final int? year = int.tryParse(parts.last);
         return year == selectedYear;
       }
-      return false;
+      return true; // Fallback jika format tanggal custom
     }
 
     if (dateStr == 'Hari Ini' || dateStr == 'Kemarin') {
@@ -68,6 +73,12 @@ class _BerandaPageState extends State<BerandaPage> {
       return now.month == selectedMonth && now.year == selectedYear;
     }
     
+    // Cek jika dateStr dalam format ISO DateTime (misal: 2026-07-29T16:56:14)
+    final DateTime? parsedIso = DateTime.tryParse(dateStr);
+    if (parsedIso != null) {
+      return parsedIso.month == selectedMonth && parsedIso.year == selectedYear;
+    }
+
     final parts = dateStr.split(' ');
     if (parts.length >= 3) {
       final String monthStr = parts[parts.length - 2].toLowerCase();
@@ -585,18 +596,27 @@ class _BerandaPageState extends State<BerandaPage> {
     final prefs = await SharedPreferences.getInstance();
     final String? jsonStr = prefs.getString('saving_targets_json');
     if (jsonStr == null || jsonStr.isEmpty) {
-      // Inisialisasi target tabungan default
-      final defaultTargets = [
-        {"id": 1, "name": "Laptop", "targetAmount": 10000000.0, "currentAmount": 0.0},
-        {"id": 2, "name": "Dana Darurat", "targetAmount": 15000000.0, "currentAmount": 0.0},
-        {"id": 3, "name": "Liburan Bali", "targetAmount": 5000000.0, "currentAmount": 0.0},
-      ];
+      // Inisialisasi target tabungan default (kosong untuk akun baru)
+      final List<Map<String, dynamic>> defaultTargets = [];
       await prefs.setString('saving_targets_json', jsonEncode(defaultTargets));
       return defaultTargets;
     }
     try {
       final List decoded = jsonDecode(jsonStr);
-      return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      List<Map<String, dynamic>> targets = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      
+      // Auto-clean: Hapus tabungan bawaan lama (Laptop & Dana Darurat) jika belum ada dananya
+      final int initialLength = targets.length;
+      targets.removeWhere((t) =>
+        (t['name'] == 'Laptop' || t['name'] == 'Dana Darurat') &&
+        ((t['currentAmount'] as num?)?.toDouble() ?? 0.0) == 0.0
+      );
+
+      if (targets.length != initialLength) {
+        await prefs.setString('saving_targets_json', jsonEncode(targets));
+      }
+
+      return targets;
     } catch (e) {
       return [];
     }
@@ -1072,6 +1092,31 @@ class _BerandaPageState extends State<BerandaPage> {
     File? selectedImage;
     final ImagePicker picker = ImagePicker();
 
+    // --- Rate Limit State & Helper ---
+    final bool isPremium = _userRole == 'premium' || _userRole == 'admin';
+    int aiLimit = isPremium ? 50 : 5;
+    int aiUsed = 0;
+    bool isLoadingLimit = true;
+
+    void loadLocalUsage(StateSetter setStateSheet) async {
+      final prefs = await SharedPreferences.getInstance();
+      final today = DateTime.now().toIso8601String().split('T')[0];
+      final String lastDateKey = isPremium ? 'ai_premium_usage_date' : 'ai_free_usage_date';
+      final String usageCountKey = isPremium ? 'ai_premium_usage_count' : 'ai_free_usage_count';
+      
+      final lastDate = prefs.getString(lastDateKey);
+      int usageCount = prefs.getInt(usageCountKey) ?? 0;
+
+      if (lastDate != today) {
+        usageCount = 0;
+      }
+
+      setStateSheet(() {
+        aiUsed = usageCount;
+        isLoadingLimit = false;
+      });
+    }
+
     // Validasi Keamanan Upload Gambar di Sisi Client
     Future<bool> validateImageSecurity(File file) async {
       // 1. Validasi Ukuran File (Maksimal 2 MB)
@@ -1238,153 +1283,7 @@ class _BerandaPageState extends State<BerandaPage> {
       }
     }
 
-  // ─── HELPER DATABASE LOKAL TARGET TABUNGAN ───
-  Future<List<Map<String, dynamic>>> _loadSavingsTargets() async {
-    final prefs = await SharedPreferences.getInstance();
-    final String? jsonStr = prefs.getString('saving_targets_json');
-    if (jsonStr == null || jsonStr.isEmpty) {
-      // Inisialisasi target tabungan default
-      final defaultTargets = [
-        {"id": 1, "name": "Laptop", "targetAmount": 10000000.0, "currentAmount": 0.0},
-        {"id": 2, "name": "Dana Darurat", "targetAmount": 15000000.0, "currentAmount": 0.0},
-        {"id": 3, "name": "Liburan Bali", "targetAmount": 5000000.0, "currentAmount": 0.0},
-      ];
-      await prefs.setString('saving_targets_json', jsonEncode(defaultTargets));
-      return defaultTargets;
-    }
-    try {
-      final List decoded = jsonDecode(jsonStr);
-      return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-    } catch (e) {
-      return [];
-    }
-  }
 
-  Future<void> _createNewSavingsTarget(String name) async {
-    final prefs = await SharedPreferences.getInstance();
-    final targets = await _loadSavingsTargets();
-    
-    int maxId = 0;
-    for (var t in targets) {
-      int id = (t['id'] as num?)?.toInt() ?? 0;
-      if (id > maxId) maxId = id;
-    }
-    
-    targets.add({
-      "id": maxId + 1,
-      "name": name,
-      "targetAmount": 10000000.0, // Default target 10 Juta
-      "currentAmount": 0.0,
-    });
-    
-    await prefs.setString('saving_targets_json', jsonEncode(targets));
-  }
-
-  Future<bool> _saveIncomeAndAllocations() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      
-      // 1. Simpan Pemasukan Utama
-      final double totalIncome = _pendingIncomeAmount;
-      await saveAITransaction(
-        _pendingIncomeTitle.isNotEmpty ? _pendingIncomeTitle : "Pemasukan AI", 
-        totalIncome, 
-        false, 
-        "Cash"
-      );
-      
-      // 2. Simpan Alokasi Tabungan ke Transaksi (sebagai Pengeluaran) & Update Nominal Tabungan
-      if (_pendingAllocations.isNotEmpty) {
-        final targets = await _loadSavingsTargets();
-        
-        for (var alloc in _pendingAllocations) {
-          // Catat pengeluaran alokasi agar saldo utama berkurang secara bersih
-          await saveAITransaction(
-            "Alokasi Tabungan: ${alloc.targetName}",
-            alloc.amount,
-            true, 
-            "Cash"
-          );
-          
-          // Tambah saldo terkumpul di target tabungan
-          for (var i = 0; i < targets.length; i++) {
-            if (targets[i]['name'].toString().toLowerCase() == alloc.targetName.toLowerCase()) {
-              double current = (targets[i]['currentAmount'] as num?)?.toDouble() ?? 0.0;
-              targets[i]['currentAmount'] = current + alloc.amount;
-              break;
-            }
-          }
-        }
-        
-        await prefs.setString('saving_targets_json', jsonEncode(targets));
-      }
-      
-      await _loadAllData();
-      return true;
-    } catch (e) {
-      debugPrint("Gagal menyimpan alokasi: $e");
-      return false;
-    }
-  }
-
-  // ─── PARSER INPUT ALOKASI CHAT (REGEX) ───
-  List<ParsedAllocation> _parseAllocations(String text) {
-    List<ParsedAllocation> allocations = [];
-    List<String> lines = text.split(RegExp(r'[\n,]|dan\b'));
-    
-    for (var line in lines) {
-      line = line.trim();
-      if (line.isEmpty) continue;
-      
-      // Deteksi nominal angka + unit (juta, jt, ribu, rb, ratus)
-      final RegExp amountRegex = RegExp(
-        r'(\d+[\d.,]*)\s*(juta|jt|ribu|rb|ratus)?',
-        caseSensitive: false
-      );
-      
-      final match = amountRegex.firstMatch(line);
-      if (match != null) {
-        String rawNumber = match.group(1)!.replaceAll('.', '').replaceAll(',', '.');
-        double multiplier = 1.0;
-        
-        String? unit = match.group(2)?.toLowerCase();
-        if (unit != null) {
-          if (unit.contains('juta') || unit == 'jt') {
-            multiplier = 1000000.0;
-          } else if (unit.contains('ribu') || unit == 'rb') {
-            multiplier = 1000.0;
-          } else if (unit.contains('ratus')) {
-            multiplier = 100.0;
-          }
-        }
-        
-        double? amount = double.tryParse(rawNumber);
-        if (amount != null) {
-          double finalAmount = amount * multiplier;
-          
-          // Bagian string yang tersisa digunakan sebagai Nama Target
-          String targetPart = line.replaceFirst(match.group(0)!, '').trim();
-          
-          // Bersihkan kata depan/kata hubung di awal/akhir target
-          targetPart = targetPart.replaceAll(RegExp(r'^(ke|untuk|buat|pada|untuk target|ke target)\s+', caseSensitive: false), '');
-          targetPart = targetPart.replaceAll(RegExp(r'\s+(ke|untuk|buat|pada)$', caseSensitive: false), '');
-          targetPart = targetPart.trim();
-          
-          if (targetPart.isNotEmpty) {
-            allocations.add(ParsedAllocation(targetPart, finalAmount));
-          }
-        }
-      }
-    }
-    return allocations;
-  }
-
-  String _formatRupiahMentah(double val) {
-    return val.toStringAsFixed(0).replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), 
-      (m) => '${m[1]}.'
-    );
-  }
 
     showModalBottomSheet(
       context: context,
@@ -1393,6 +1292,12 @@ class _BerandaPageState extends State<BerandaPage> {
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setStateSheet) {
+            if (isLoadingLimit) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                loadLocalUsage(setStateSheet);
+              });
+            }
+
             void scrollToBottom() {
               Future.delayed(const Duration(milliseconds: 100), () {
                 if (scrollController.hasClients) {
@@ -1460,13 +1365,44 @@ class _BerandaPageState extends State<BerandaPage> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            Text(
-                              'Asisten AI Walletku',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: textColor,
-                              ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Asisten AI Walletku',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                    color: textColor,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                if (isLoadingLimit)
+                                  const SizedBox(
+                                    width: 10,
+                                    height: 10,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.5,
+                                      color: Color(0xFF8E44AD),
+                                    ),
+                                  )
+                                else
+                                  Text(
+                                    isPremium
+                                        ? 'Premium (Limit: $aiUsed/$aiLimit hari ini)'
+                                        : 'Limit Harian: $aiUsed/$aiLimit digunakan',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: isPremium
+                                          ? const Color(0xFF2ECC71)
+                                          : (aiUsed >= aiLimit
+                                              ? Colors.redAccent
+                                              : (isDarkMode ? Colors.white60 : Colors.black45)),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ],
                         ),
@@ -1634,11 +1570,7 @@ class _BerandaPageState extends State<BerandaPage> {
                             color: isDarkMode ? Colors.white70 : Colors.black54,
                           ),
                           onPressed: () {
-                            if (_userRole != 'premium') {
-                              _showUpgradePremiumDialog(context);
-                            } else {
-                              pickImage(setStateSheet);
-                            }
+                            pickImage(setStateSheet);
                           },
                         ),
                         const SizedBox(width: 4),
@@ -1688,6 +1620,7 @@ class _BerandaPageState extends State<BerandaPage> {
                                  scrollToBottom: scrollToBottom,
                                  messages: messages,
                                );
+                               loadLocalUsage(setStateSheet);
                              },
                           ),
                         ),
@@ -1716,6 +1649,7 @@ class _BerandaPageState extends State<BerandaPage> {
                                 scrollToBottom: scrollToBottom,
                                 messages: messages,
                               );
+                              loadLocalUsage(setStateSheet);
                             },
                           ),
                         ),

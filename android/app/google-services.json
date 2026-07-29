@@ -14,11 +14,11 @@
       },
       "oauth_client": [
         {
-          "client_id": "301312367062-hp2td95186ll0pbem7b24f48hl7esdre.apps.googleusercontent.com",
+          "client_id": "301312367062-rtdo1u7nf7v88r8im878g0j8arvl8mp0.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.aplikasi_keuangan",
-            "certificate_hash": "a5e62c75fee2508dc58ae41bc1c1a369b20c79a3"
+            "certificate_hash": "a5f62c75fff2508dc58af41bc1c1a369b20c79a3"
           }
         },
         {

@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart'; // Tambahkan ini
+import 'package:url_launcher/url_launcher.dart';
+import 'package:image_picker/image_picker.dart';
 import '../Login/login.dart';
 import '../services/api_service.dart';
 import '../main.dart'; // Import isDarkModeNotifier
@@ -114,10 +115,33 @@ class _ProfilePageState extends State<ProfilePage> {
                     ),
                     child: Row(
                       children: [
-                        _buildAvatarWidget(
-                          ResponsiveHelper.isTablet(context) ? 80.0 : 72.0,
-                          ResponsiveHelper.isTablet(context) ? 48.0 : 42.0,
-                          true,
+                        GestureDetector(
+                          onTap: _showAvatarPickerModal,
+                          child: Stack(
+                            children: [
+                              _buildAvatarWidget(
+                                ResponsiveHelper.isTablet(context) ? 80.0 : 72.0,
+                                ResponsiveHelper.isTablet(context) ? 48.0 : 42.0,
+                                false,
+                              ),
+                              Positioned(
+                                bottom: 0,
+                                right: 0,
+                                child: Container(
+                                  padding: const EdgeInsets.all(5),
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF2ECC71),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(
+                                    Icons.camera_alt,
+                                    color: Colors.white,
+                                    size: 14,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(width: 18),
                         Expanded(
@@ -417,7 +441,38 @@ class _ProfilePageState extends State<ProfilePage> {
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
-                                  elevation: 0,
+                              elevation: 0,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                            // Tombol Hapus Akun
+                            SizedBox(
+                              width: double.infinity,
+                              height: 48,
+                              child: TextButton.icon(
+                                onPressed: () {
+                                  _showDeleteAccountDialog(context, isDarkMode);
+                                },
+                                icon: const Icon(
+                                  Icons.delete_forever,
+                                  color: Color(0xFFE74C3C),
+                                  size: 20,
+                                ),
+                                label: const Text(
+                                  'Hapus Akun',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFE74C3C),
+                                  ),
+                                ),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: const Color(0xFFE74C3C),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
                                 ),
                               ),
                             ),
@@ -436,6 +491,361 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  // Modal Konfirmasi Hapus Akun dengan Validasi Teks
+  void _showDeleteAccountDialog(BuildContext context, bool isDarkMode) {
+    final TextEditingController confirmController = TextEditingController();
+    bool isConfirmEnabled = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              backgroundColor: isDarkMode ? const Color(0xFF13223C) : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Color(0xFFE74C3C),
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Hapus Akun',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Tindakan ini permanen. Semua data akun dan informasi transaksi Anda akan dihapus sepenuhnya.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: isDarkMode ? Colors.white70 : Colors.black87,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  RichText(
+                    text: TextSpan(
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                      ),
+                      children: const [
+                        TextSpan(text: 'Ketik '),
+                        TextSpan(
+                          text: '"HAPUS"',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFE74C3C),
+                          ),
+                        ),
+                        TextSpan(text: ' untuk mengonfirmasi:'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: confirmController,
+                    onChanged: (value) {
+                      setDialogState(() {
+                        isConfirmEnabled = value.trim() == 'HAPUS';
+                      });
+                    },
+                    decoration: InputDecoration(
+                      hintText: 'Ketik HAPUS',
+                      hintStyle: TextStyle(
+                        fontSize: 13,
+                        color: isDarkMode ? Colors.white38 : Colors.grey.shade400,
+                      ),
+                      filled: true,
+                      fillColor: isDarkMode ? const Color(0xFF0B1528) : const Color(0xFFF7F9FC),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(
+                          color: isDarkMode ? Colors.white24 : Colors.grey.shade300,
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: const BorderSide(color: Color(0xFFE74C3C), width: 1.5),
+                      ),
+                    ),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: isDarkMode ? Colors.white : Colors.black87,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(
+                    'Batal',
+                    style: TextStyle(
+                      color: isDarkMode ? Colors.white70 : Colors.grey.shade700,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: isConfirmEnabled
+                      ? () async {
+                          Navigator.pop(dialogContext); // Tutup dialog konfirmasi
+
+                          // Tampilkan loading saat menunggu backend
+                          showDialog(
+                            context: context,
+                            barrierDismissible: false,
+                            builder: (_) => const Center(
+                              child: CircularProgressIndicator(
+                                color: Color(0xFFE74C3C),
+                              ),
+                            ),
+                          );
+
+                          try {
+                            // Hapus akun dari database backend dulu, baru clear lokal
+                            await ApiService.deleteAccount();
+
+                            if (!context.mounted) return;
+                            Navigator.pop(context); // Tutup loading
+
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Akun Anda telah berhasil dihapus secara permanen.'),
+                                backgroundColor: Color(0xFFE74C3C),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+
+                            Navigator.pushAndRemoveUntil(
+                              context,
+                              MaterialPageRoute(builder: (context) => const LoginPage()),
+                              (route) => false,
+                            );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            Navigator.pop(context); // Tutup loading
+
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Gagal menghapus akun: ${e.toString().replaceAll("Exception: ", "")}',
+                                ),
+                                backgroundColor: const Color(0xFFE74C3C),
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
+                        }
+                      : null, // Tombol mati jika input bukan 'HAPUS'
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFE74C3C),
+                    disabledBackgroundColor: isDarkMode ? Colors.white12 : Colors.grey.shade300,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    'Hapus Permanen',
+                    style: TextStyle(
+                      color: isConfirmEnabled ? Colors.white : Colors.grey.shade500,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  // Modal untuk memilih Avatar / Foto Profil dengan validasi Maksimal 5 MB
+  void _showAvatarPickerModal() {
+    final bool isDarkMode = isDarkModeNotifier.value;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDarkMode ? const Color(0xFF13223C) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Pilih Foto Profil',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: isDarkMode ? Colors.white : Colors.black87,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Preset Avatar Minimalis:',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isDarkMode ? Colors.white70 : Colors.black54,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 80,
+                    child: ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: presetAvatars.length,
+                      itemBuilder: (context, idx) {
+                        final preset = presetAvatars[idx];
+                        final bool isSelected =
+                            _avatarType == 'preset' && _avatarIndex == idx;
+
+                        return GestureDetector(
+                          onTap: () async {
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('profile_avatar_type', 'preset');
+                            await prefs.setInt('profile_avatar_index', idx);
+                            setState(() {
+                              _avatarType = 'preset';
+                              _avatarIndex = idx;
+                            });
+                            setModalState(() {});
+                            if (context.mounted) Navigator.pop(context);
+                          },
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 12),
+                            width: 60,
+                            height: 60,
+                            decoration: BoxDecoration(
+                              color: preset.backgroundColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: isSelected
+                                    ? const Color(0xFF2ECC71)
+                                    : Colors.transparent,
+                                width: 3,
+                              ),
+                            ),
+                            child: Icon(
+                              preset.icon,
+                              color: preset.foregroundColor,
+                              size: 32,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        _pickImageFromGallery();
+                      },
+                      icon: const Icon(Icons.photo_library_outlined),
+                      label: const Text('Pilih dari Galeri HP (Maks 5 MB)'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                        side: BorderSide(color: isDarkMode ? Colors.white38 : const Color(0xFF03254C)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  // Pick Image dari galeri dengan validasi maksimal 5 MB
+  Future<void> _pickImageFromGallery() async {
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+      );
+
+      if (image == null) return;
+
+      final File file = File(image.path);
+      final int fileSizeInBytes = await file.length();
+      final double fileSizeInMB = fileSizeInBytes / (1024 * 1024);
+
+      if (fileSizeInMB > 5.0) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Ukuran file terlalu besar (${fileSizeInMB.toStringAsFixed(1)} MB)! Maksimal 5 MB.',
+            ),
+            backgroundColor: const Color(0xFFE74C3C),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('profile_avatar_type', 'file');
+      await prefs.setString('profile_image_path', image.path);
+
+      setState(() {
+        _avatarType = 'file';
+        _avatarPath = image.path;
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Foto profil berhasil diperbarui!'),
+          backgroundColor: Color(0xFF2ECC71),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memilih gambar dari galeri: $e'),
+          backgroundColor: const Color(0xFFE74C3C),
+        ),
+      );
+    }
+  }
+
   // Helper widget untuk render avatar secara dinamis
   Widget _buildAvatarWidget(double size, double iconSize, bool hasBorder) {
     if (_avatarType == 'preset' &&
@@ -448,7 +858,6 @@ class _ProfilePageState extends State<ProfilePage> {
         decoration: BoxDecoration(
           color: preset.backgroundColor,
           shape: BoxShape.circle,
-          border: hasBorder ? Border.all(color: Colors.white, width: 1.5) : null,
         ),
         child: Icon(
           preset.icon,
@@ -460,9 +869,8 @@ class _ProfilePageState extends State<ProfilePage> {
       return Container(
         width: size,
         height: size,
-        decoration: BoxDecoration(
+        decoration: const BoxDecoration(
           shape: BoxShape.circle,
-          border: hasBorder ? Border.all(color: Colors.white, width: 1.5) : null,
         ),
         child: ClipOval(
           child: Image.file(
@@ -483,10 +891,9 @@ class _ProfilePageState extends State<ProfilePage> {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
+      decoration: const BoxDecoration(
         color: Colors.white24,
         shape: BoxShape.circle,
-        border: hasBorder ? Border.all(color: Colors.white, width: 1.5) : null,
       ),
       child: Icon(
         Icons.person,

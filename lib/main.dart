@@ -124,8 +124,18 @@ void main() async {
       await ApiService.clearSecureToken();
       isLoggedIn = false;
     } else {
-      // Sesi & token masih valid, perbarui waktu aktif terakhir dengan waktu sekarang
-      await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
+      // [VERIFIKASI BACKEND] Cek ke server apakah token masih valid & akun masih ada
+      // → Mencegah auto-login jika akun sudah dihapus dari database
+      // → Jika offline/timeout: tetap auto-login (offline-friendly)
+      final bool isValid = await ApiService.verifySession();
+      if (isValid) {
+        await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
+      } else {
+        // Akun tidak valid di backend (dihapus / token expired) → paksa logout
+        await prefs.clear();
+        await ApiService.clearSecureToken();
+        isLoggedIn = false;
+      }
     }
   }
 

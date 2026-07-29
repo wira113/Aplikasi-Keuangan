@@ -21394,3 +21394,878 @@ Setelah proses build selesai, file APK yang siap di-install akan berada di direk
 `build/app/outputs/flutter-apk/app-release.apk`
 
 Anda dapat mengirimkan file `app-release.apk` ini ke HP Anda (lewat WhatsApp, Google Drive, dsb.) dan menginstalnya langsung di perangkat target. Aplikasi ini akan terhubung langsung ke VPS Anda tanpa bergantung pada laptop lokal Anda.
+
+---
+
+## 9. Troubleshooting: Error "HMAC secret is missing" Saat Menghubungkan ke VPS
+
+Jika Anda menemui error berikut di aplikasi Flutter (seperti pada menu Asisten AI):
+> **"Exception: API configuration error: HMAC secret is missing."**
+
+Hal ini terjadi karena middleware keamanan `VerifyHmacSignature` di Laravel backend tidak menemukan nilai kunci rahasia HMAC (`API_HMAC_SECRET`).
+
+### Penyebab Utama
+1. **Flutter mengarah ke VPS:** File [api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart) dikonfigurasi menggunakan IP VPS:
+   `static const String baseUrl = 'http://103.247.8.88/api';`
+2. **Config di VPS belum diset:** Anda sudah menambahkan `API_HMAC_SECRET` pada file `.env` lokal di komputer Anda, tetapi **di VPS server (`103.247.8.88`) file `.env`-nya belum diperbarui atau konfigurasi di VPS masih ter-cache**.
+
+---
+
+### Solusi Pemecahan Masalah
+
+#### Opsi A: Jika Ingin Menggunakan Server VPS (`103.247.8.88`)
+Anda harus memperbarui file `.env` yang berada di dalam server VPS.
+1. **Masuk ke VPS via SSH:**
+   Buka terminal/command prompt lalu SSH ke VPS Anda:
+   ```bash
+   ssh username@103.247.8.88
+   ```
+2. **Buka folder proyek Laravel di VPS:**
+   Masuk ke direktori root Laravel backend Anda di VPS.
+3. **Edit file `.env` di VPS:**
+   Jalankan editor teks (misalnya `nano`):
+   ```bash
+   nano .env
+   ```
+4. **Tambahkan/Pastikan Variabel Berikut Ada:**
+   ```env
+   API_HMAC_SECRET=M_walletku_Secret_HMAC_Key_2026!
+   
+   # Dan jika ingin menggunakan OpenRouter GPT Free, pastikan juga diisi:
+   OPENROUTER_API_KEY=sk-or-v1-xxxxxxxxxxxxxxxxxxxxxxx
+   OPENROUTER_MODEL=google/gemini-2.0-flash-exp:free
+   ```
+5. **Simpan dan Keluar:**
+   Di nano: tekan `Ctrl + O`, lalu `Enter` untuk menyimpan, lalu `Ctrl + X` untuk keluar.
+6. **Bersihkan Cache Konfigurasi di VPS:**
+   Ini adalah langkah terpenting agar Laravel membaca perubahan `.env` yang baru:
+   ```bash
+   php artisan config:clear
+   # Atau jika Anda mem-cache config:
+   php artisan config:cache
+   ```
+
+#### Opsi B: Jika Ingin Menguji Secara Lokal (Menggunakan Laptop Sendiri)
+Jika Anda hanya ingin menjalankan dan mengetes di komputer lokal (localhost) menggunakan emulator atau HP yang terhubung kabel debug:
+1. Pastikan server lokal Anda sudah berjalan dengan perintah berikut di folder backend lokal (`c:\laragon\www\backend-M-wallet`):
+   ```powershell
+   php artisan serve --port=8008
+   ```
+2. Buka file [api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart).
+3. Ubah `baseUrl` (sekitar baris ke-14):
+   - **Jika memakai Android Emulator:**
+     ```dart
+     static const String baseUrl = 'http://10.0.2.2:8008/api';
+     ```
+   - **Jika memakai HP Fisik (terhubung Wi-Fi yang sama dengan laptop):**
+     Cari tahu IP komputer Anda (misal `192.168.1.10`), lalu ubah ke:
+     ```dart
+     static const String baseUrl = 'http://192.168.1.10:8008/api';
+     ```
+4. Jalankan aplikasi Flutter lokal Anda.
+
+---
+
+## 34. Konfigurasi Multi-Model AI (Free vs Premium)
+
+Panduan ini menjelaskan cara mengonfigurasi dan memisahkan penggunaan model AI untuk pengguna **Free** (menggunakan Direct Google Gemini API dengan model **Gemini 1.5/3.5 Flash**) dan pengguna **Premium** (menggunakan OpenRouter API dengan model **Gemini 2.0**).
+
+### A. Langkah 1: Update API Key pada File `.env` di Backend Laravel
+
+Buka berkas `.env` pada proyek backend Laravel Anda (`c:\laragon\www\backend-M-wallet\.env`) dan masukkan API Key Gemini Direct yang Anda miliki:
+
+```env
+# Konfigurasi Direct Gemini (Untuk User Free)
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-1.5-flash
+
+# Konfigurasi OpenRouter (Untuk User Premium)
+OPENROUTER_API_KEY=your_openrouter_api_key
+OPENROUTER_MODEL=google/gemini-2.0-flash-exp:free
+```
+
+*Catatan: Pastikan juga konfigurasi pada [config/services.php](file:///c:/laragon/www/backend-M-wallet/config/services.php) sudah memetakan variabel di atas dengan benar (seperti bawaan proyek Anda).*
+
+---
+
+### B. Langkah 2: Edit Logika di `AiController.php`
+
+Buka berkas controller AI Anda di [AiController.php](file:///c:/laragon/www/backend-M-wallet/app/Http/Controllers/Api/AiController.php) dan gantilah isi controller tersebut dengan kode berikut yang sudah memisahkan jalur request AI berdasarkan status premium user (`$user->isPremiumActive()`):
+
+```php
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\AiChatHistory;
+use App\Models\AiUsageLog;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+
+class AiController extends Controller
+{
+    /**
+     * Mengirimkan chat interaktif ke Gemini AI/OpenRouter untuk konsultasi keuangan.
+     */
+    public function chat(Request $request)
+    {
+        $request->validate([
+            'message' => 'nullable|string',
+            'history' => 'nullable|array', // Riwayat chat
+            'image_base64' => 'nullable|string', // Base64 image
+        ]);
+
+        $userMessage = $request->input('message');
+        $history = $request->input('history', []);
+        $base64Data = $request->input('image_base64');
+
+        if (empty($userMessage) && empty($base64Data)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Pesan atau gambar wajib dikirim.',
+            ], 422);
+        }
+
+        $openRouterKey = config('services.openrouter.key');
+        $openRouterModel = config('services.openrouter.model');
+        $geminiKey = config('services.gemini.key');
+        $geminiModel = config('services.gemini.model');
+
+        // Susun system instruction untuk kepribadian AI
+        $systemInstruction = 'Anda adalah M-Walletku AI Assistant, asisten keuangan pribadi yang ramah, santai, dan sangat ahli dalam manajemen keuangan. Tugas Anda adalah membantu pengguna mengelola uang, memberikan saran anggaran, menganalisis pengeluaran, dan memberikan tips menabung yang praktis. Gunakan bahasa Indonesia yang sopan dan santun. Jaga agar tanggapan Anda tidak terlalu panjang (ringkas namun padat).';
+
+        // Deteksi MIME type dan bersihkan base64 data
+        $mimeType = 'image/jpeg';
+        if (! empty($base64Data)) {
+            $validation = $this->validateBase64Image($base64Data);
+            if (! $validation['success']) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => $validation['message'],
+                ], 400);
+            }
+            $mimeType = $validation['mimeType'];
+            $base64Data = $validation['base64'];
+        }
+
+        // Cek status premium user
+        $user = $request->user();
+        $isPremium = $user && $user->isPremiumActive();
+
+        try {
+            // === JIKA USER PREMIUM & CONFIG OPENROUTER TERSEDIA ===
+            if ($isPremium && ! empty($openRouterKey)) {
+                $messages = [];
+                $messages[] = [
+                    'role' => 'system',
+                    'content' => $systemInstruction,
+                ];
+
+                foreach ($history as $chat) {
+                    $messages[] = [
+                        'role' => $chat['sender'] === 'user' ? 'user' : 'assistant',
+                        'content' => $chat['text'],
+                    ];
+                }
+
+                $userContent = [];
+                if (! empty($base64Data)) {
+                    $userContent[] = [
+                        'type' => 'image_url',
+                        'image_url' => [
+                            'url' => "data:{$mimeType};base64,{$base64Data}",
+                        ],
+                    ];
+                }
+
+                $userContent[] = [
+                    'type' => 'text',
+                    'text' => ! empty($userMessage) ? $userMessage : 'Tolong analisis gambar ini.',
+                ];
+
+                $messages[] = [
+                    'role' => 'user',
+                    'content' => $userContent,
+                ];
+
+                $response = Http::withHeaders([
+                    'Authorization' => 'Bearer '.$openRouterKey,
+                    'Content-Type' => 'application/json',
+                    'HTTP-Referer' => 'http://localhost:8000',
+                    'X-Title' => 'M-Walletku',
+                ])->post('https://openrouter.ai/api/v1/chat/completions', [
+                    'model' => $openRouterModel,
+                    'messages' => $messages,
+                    'temperature' => 0.7,
+                    'max_tokens' => 800,
+                ]);
+
+                if ($response->successful()) {
+                    $data = $response->json();
+                    $replyText = $data['choices'][0]['message']['content'] ?? 'Maaf, saya tidak mengerti maksud Anda.';
+
+                    $this->logUsage($request, 'chat', $openRouterModel);
+
+                    return response()->json([
+                        'status' => 'success',
+                        'reply' => trim($replyText),
+                    ]);
+                }
+
+                Log::error('OpenRouter Chat API Error: '.$response->body());
+
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Gagal terhubung dengan layanan OpenRouter AI.',
+                ], 502);
+            }
+
+            // === JIKA USER FREE / FALLBACK (DIRECT GEMINI API) ===
+            if (! $geminiKey) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'API Key Gemini belum dikonfigurasi di server Laravel. Silakan hubungi admin.',
+                ], 500);
+            }
+
+            $contents = [];
+            foreach ($history as $chat) {
+                $contents[] = [
+                    'role' => $chat['sender'] === 'user' ? 'user' : 'model',
+                    'parts' => [['text' => $chat['text']]],
+                ];
+            }
+
+            $userParts = [];
+            $userParts[] = [
+                'text' => ! empty($userMessage) ? $userMessage : 'Tolong analisis gambar ini.',
+            ];
+
+            if (! empty($base64Data)) {
+                $userParts[] = [
+                    'inlineData' => [
+                        'mimeType' => $mimeType,
+                        'data' => $base64Data,
+                    ],
+                ];
+            }
+
+            $contents[] = [
+                'role' => 'user',
+                'parts' => $userParts,
+            ];
+
+            $response = Http::post("https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent?key={$geminiKey}", [
+                'contents' => $contents,
+                'systemInstruction' => [
+                    'parts' => [['text' => $systemInstruction]],
+                ],
+                'generationConfig' => [
+                    'temperature' => 0.7,
+                    'maxOutputTokens' => 800,
+                ],
+            ]);
+
+            if ($response->successful()) {
+                $data = $response->json();
+                $replyText = $data['candidates'][0]['content']['parts'][0]['text'] ?? 'Maaf, saya tidak mengerti maksud Anda.';
+
+                $this->logUsage($request, 'chat', $geminiModel);
+
+                return response()->json([
+                    'status' => 'success',
+                    'reply' => trim($replyText),
+                ]);
+            }
+
+            Log::error('Gemini API Error: '.$response->body());
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Gagal terhubung dengan layanan AI. Silakan coba beberapa saat lagi.',
+            ], 502);
+
+        } catch (\Exception $e) {
+            Log::error('Gemini Controller Exception: '.$e->getMessage());
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Terjadi kesalahan sistem saat menghubungi AI.',
+            ], 500);
+        }
+    }
+
+    /**
+     * Menganalisis teks bebas untuk diubah menjadi data transaksi terstruktur.
+     */
+    public function parseTransaction(Request $request)
+    {
+        $request->validate([
+            'text' => 'nullable|string',
+            'image_base64' => 'nullable|string',
+        ]);
+
+        $text = $request->input('text', '');
+        $base64Data = $request->input('image_base64');
+
+        if (empty($text) && empty($base64Data)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Teks kalimat atau foto struk wajib dikirim.',
+            ], 422);
+        }
+
+        $openRouterKey = config('services.openrouter.key');
+        $openRouterModel = config('services.openrouter.model');
+        $geminiKey = config('services.gemini.key');
+        $geminiModel = config('services.gemini.model');
+
+        $prompt = "Ekstrak transaksi dari kalimat berikut: \"{$text}\" dan/atau dari gambar struk/nota yang dilampirkan.\nKembalikan respon HANYA dalam format JSON mentah tanpa blok kode markdown (seperti \`\`\`json ... \`\`\`) atau teks penjelasan lainnya.\nFormat JSON harus memiliki struktur persis seperti ini:\n{\n  \"title\": \"Judul transaksi singkat (Kapital di awal kata, contoh: Beli Kopi, Pemasukan Gaji, Bayar Listrik, Indomaret, dll. Tentukan nama merchant/toko jika ada di struk)\",\n  \"amount\": \"nominal angka transaksi saja tanpa titik/koma (integer)\",\n  \"isExpense\": \"true jika berupa pengeluaran/belanja, atau false jika pemasukan/gaji/uang masuk\",\n  \"paymentMethod\": \"Pilih salah satu: Cash, Transfer, E-Wallet, QRIS, atau Kartu Kredit (Jika tidak disebutkan, gunakan Cash)\"\n}\nJika kalimat dan gambar tidak mengandung nominal transaksi yang jelas, kembalikan JSON kosong: {}";
+
+        $mimeType = 'image/jpeg';
+        if (! empty($base64Data)) {
+            $validation = $this->validateBase64Image($base64Data);
+            if (! $validation['success']) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => $validation['message'],
+                ], 400);
+            }
+            $mimeType = $validation['mimeType'];
+            $base64Data = $validation['base64'];
+        }
+
+        // Cek status premium user
+        $user = $request->user();
+        $isPremium = $user && $user->isPremiumActive();
+
+        try {
+            // === JIKA USER PREMIUM & CONFIG OPENROUTER TERSEDIA ===
+            if ($isPremium && ! empty($openRouterKey)) {
+                $userContent = [];
+                if (! empty($base64Data)) {
+                    $userContent[] = [
+                        'type' => 'image_url',
+                        'image_url' => [
+                            'url' => "data:{$mimeType};base64,{$base64Data}",
+                        ],
+                    ];
+                }
+
+                $userContent[] = [
+                    'type' => 'text',
+                    'text' => $prompt,
+                ];
+
+                $response = Http::withHeaders([
+                    'Authorization' => 'Bearer '.$openRouterKey,
+                    'Content-Type' => 'application/json',
+                    'HTTP-Referer' => 'http://localhost:8000',
+                    'X-Title' => 'M-Walletku',
+                ])->post('https://openrouter.ai/api/v1/chat/completions', [
+                    'model' => $openRouterModel,
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => $userContent,
+                        ],
+                    ],
+                    'temperature' => 0.1,
+                ]);
+
+                if ($response->successful()) {
+                    $data = $response->json();
+                    $replyJsonText = $data['choices'][0]['message']['content'] ?? '{}';
+                    $parsedData = json_decode(trim($replyJsonText), true);
+                    if (empty($parsedData) || ! is_array($parsedData)) {
+                        $parsedData = new \stdClass;
+                    }
+
+                    $this->logUsage($request, 'parse', $openRouterModel);
+
+                    return response()->json([
+                        'status' => 'success',
+                        'data' => $parsedData,
+                    ]);
+                }
+
+                Log::error('OpenRouter Parse API Error: '.$response->body());
+
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Gagal menganalisis transaksi dengan OpenRouter AI.',
+                ], 502);
+            }
+
+            // === JIKA USER FREE / FALLBACK (DIRECT GEMINI API) ===
+            if (! $geminiKey) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'API Key Gemini belum diset.',
+                ], 500);
+            }
+
+            $parts = [];
+            $parts[] = ['text' => $prompt];
+
+            if (! empty($base64Data)) {
+                $parts[] = [
+                    'inlineData' => [
+                        'mimeType' => $mimeType,
+                        'data' => $base64Data,
+                    ],
+                ];
+            }
+
+            $response = Http::post("https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent?key={$geminiKey}", [
+                'contents' => [
+                    [
+                        'parts' => $parts,
+                    ],
+                ],
+                'generationConfig' => [
+                    'temperature' => 0.1,
+                    'responseMimeType' => 'application/json',
+                    'responseSchema' => [
+                        'type' => 'OBJECT',
+                        'properties' => [
+                            'title' => [
+                                'type' => 'STRING',
+                                'description' => 'Judul transaksi singkat (Kapital di awal kata, contoh: Beli Kopi, Pemasukan Gaji, Bayar Listrik, Indomaret, dll.)',
+                            ],
+                            'amount' => [
+                                'type' => 'INTEGER',
+                                'description' => 'Nominal angka transaksi saja (integer). Jika tidak ditemukan nominal, isi dengan 0.',
+                            ],
+                            'isExpense' => [
+                                'type' => 'BOOLEAN',
+                                'description' => 'true jika berupa pengeluaran/belanja, atau false jika pemasukan/gaji/uang masuk',
+                            ],
+                        ],
+                        'required' => ['title', 'amount', 'isExpense'],
+                    ],
+                ],
+            ]);
+
+            if ($response->successful()) {
+                $data = $response->json();
+                $replyJsonText = $data['candidates'][0]['content']['parts'][0]['text'] ?? '{}';
+                $parsedData = json_decode(trim($replyJsonText), true);
+                if (empty($parsedData) || ! is_array($parsedData)) {
+                    $parsedData = new \stdClass;
+                }
+
+                $this->logUsage($request, 'parse', $geminiModel);
+
+                return response()->json([
+                    'status' => 'success',
+                    'data' => $parsedData,
+                ]);
+            }
+
+            Log::error('Gemini Parse API Error: '.$response->status().' - '.$response->body());
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Gagal menganalisis transaksi dengan AI.',
+            ], 502);
+
+        } catch (\Exception $e) {
+            Log::error('Gemini Parse Exception: '.$e->getMessage());
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Terjadi kesalahan sistem saat menganalisis teks.',
+            ], 500);
+        }
+    }
+
+    /**
+     * Memvalidasi format base64, ukuran biner (max 2MB), dan MIME type asli gambar.
+     */
+    private function validateBase64Image($base64Data)
+    {
+        if (preg_match('/^data:(image\/[a-zA-Z]+);base64,/', $base64Data, $matches)) {
+            $base64Data = substr($base64Data, strpos($base64Data, ',') + 1);
+        }
+
+        $decoded = base64_decode($base64Data, true);
+        if ($decoded === false) {
+            return ['success' => false, 'message' => 'Format Base64 gambar tidak valid.'];
+        }
+
+        if (strlen($decoded) > 2 * 1024 * 1024) {
+            return ['success' => false, 'message' => 'Ukuran gambar melebihi batas maksimal 2MB.'];
+        }
+
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $realMime = $finfo->buffer($decoded);
+        $allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
+
+        if (! in_array($realMime, $allowedMimes)) {
+            return ['success' => false, 'message' => 'Format berkas asli bukan gambar JPG/PNG/WebP yang sah.'];
+        }
+
+        return [
+            'success' => true,
+            'mimeType' => $realMime,
+            'base64' => $base64Data,
+        ];
+    }
+
+    /**
+     * Scan dan ekstrak data terstruktur dari foto struk/nota belanja.
+     */
+    public function scanReceipt(Request $request)
+    {
+        $request->validate([
+            'image_base64' => 'required|string',
+        ]);
+
+        $base64Data = $request->input('image_base64');
+
+        $validation = $this->validateBase64Image($base64Data);
+        if (! $validation['success']) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $validation['message'],
+            ], 400);
+        }
+
+        $mimeType = $validation['mimeType'];
+        $base64Data = $validation['base64'];
+
+        $openRouterKey = config('services.openrouter.key');
+        $openRouterModel = config('services.openrouter.model');
+        $geminiKey = config('services.gemini.key');
+        $geminiModel = config('services.gemini.model');
+
+        $prompt = <<<'PROMPT'
+Kamu adalah Agent Vision & OCR Expert spesialis analisis struk/nota belanja dengan akurasi tinggi.
+
+Tugas: Analisis gambar struk belanja ini dan ekstrak semua data ke dalam format JSON terstruktur.
+
+Aturan penting:
+1. Perbaiki kesalahan OCR umum: huruf 'O'/'D' terbaca '0', 'l'/'I' terbaca '1', titik/koma salah posisi.
+2. Gunakan validasi matematika: (Qty × Harga Satuan = Total Item), (SUM items + pajak = total), (Bayar - Total = Kembalian).
+3. Rekonstruksi angka yang pudar menggunakan logika matematika di atas.
+4. Untuk confidence: "HIGH" = terbaca jelas, "MEDIUM" = direkonstruksi via matematika, "LOW" = tebakan konteks.
+5. math_validation_passed = true jika semua perhitungan matematika konsisten.
+
+Kembalikan HANYA JSON mentah tanpa markdown atau penjelasan tambahan, dengan struktur PERSIS:
+{
+  "store_name": "nama toko atau null",
+  "transaction_date": "tanggal transaksi format YYYY-MM-DD atau null",
+  "items": [
+    {
+      "item_name": "nama barang",
+      "qty": 1,
+      "unit_price": 10000,
+      "total_price": 10000,
+      "confidence": "HIGH"
+    }
+  ],
+  "subtotal": 10000,
+  "tax": null,
+  "total_amount": 10000,
+  "payment_method": "Tunai / Transfer / QRIS / Kartu Kredit atau null",
+  "amount_paid": null,
+  "change_amount": null,
+  "math_validation_passed": true,
+  "notes": "catatan tambahan atau null"
+}
+PROMPT;
+
+        // Cek status premium user
+        $user = $request->user();
+        $isPremium = $user && $user->isPremiumActive();
+
+        try {
+            // === JIKA USER PREMIUM & CONFIG OPENROUTER TERSEDIA ===
+            if ($isPremium && ! empty($openRouterKey)) {
+                $userContent = [
+                    [
+                        'type' => 'image_url',
+                        'image_url' => ['url' => "data:{$mimeType};base64,{$base64Data}"],
+                    ],
+                    [
+                        'type' => 'text',
+                        'text' => $prompt,
+                    ],
+                ];
+
+                $response = Http::withHeaders([
+                    'Authorization' => 'Bearer '.$openRouterKey,
+                    'Content-Type' => 'application/json',
+                    'HTTP-Referer' => 'http://localhost:8000',
+                    'X-Title' => 'M-Walletku Receipt Scanner',
+                ])->timeout(60)->post('https://openrouter.ai/api/v1/chat/completions', [
+                    'model' => $openRouterModel,
+                    'messages' => [['role' => 'user', 'content' => $userContent]],
+                    'temperature' => 0.1,
+                ]);
+
+                if ($response->successful()) {
+                    $raw = $response->json()['choices'][0]['message']['content'] ?? '{}';
+                    $raw = preg_replace('/^```(?:json)?\s*/i', '', trim($raw));
+                    $raw = preg_replace('/\s*```$/i', '', $raw);
+                    $data = json_decode(trim($raw), true);
+
+                    if (empty($data) || ! is_array($data)) {
+                        $data = (object) [];
+                    }
+
+                    $this->logUsage($request, 'scan_receipt', $openRouterModel);
+
+                    return response()->json(['status' => 'success', 'data' => $data]);
+                }
+
+                Log::error('OpenRouter ScanReceipt Error: '.$response->body());
+            }
+
+            // === JIKA USER FREE / FALLBACK (DIRECT GEMINI API) ===
+            if (empty($geminiKey)) {
+                return response()->json(['status' => 'error', 'message' => 'API Key AI belum diset.'], 500);
+            }
+
+            $response = Http::timeout(60)->post(
+                "https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent?key={$geminiKey}",
+                [
+                    'contents' => [[
+                        'parts' => [
+                            ['text' => $prompt],
+                            ['inlineData' => ['mimeType' => $mimeType, 'data' => $base64Data]],
+                        ],
+                    ]],
+                    'generationConfig' => ['temperature' => 0.1],
+                ]
+            );
+
+            if ($response->successful()) {
+                $raw = $response->json()['candidates'][0]['content']['parts'][0]['text'] ?? '{}';
+                $raw = preg_replace('/^```(?:json)?\s*/i', '', trim($raw));
+                $raw = preg_replace('/\s*```$/i', '', $raw);
+                $data = json_decode(trim($raw), true);
+
+                if (empty($data) || ! is_array($data)) {
+                    $data = (object) [];
+                }
+
+                $this->logUsage($request, 'scan_receipt', $geminiModel);
+
+                return response()->json(['status' => 'success', 'data' => $data]);
+            }
+
+            Log::error('Gemini ScanReceipt Error: '.$response->status().' '.$response->body());
+
+            return response()->json(['status' => 'error', 'message' => 'Gagal menganalisis struk dengan AI.'], 502);
+
+        } catch (\Exception $e) {
+            Log::error('ScanReceipt Exception: '.$e->getMessage());
+
+            return response()->json(['status' => 'error', 'message' => 'Terjadi kesalahan saat memproses struk.'], 500);
+        }
+    }
+
+    /**
+     * Mengambil daftar riwayat percakapan AI milik user yang login.
+     */
+    public function getChatHistories(Request $request)
+    {
+        $userId = $request->user()->id;
+        $histories = AiChatHistory::where('user_id', $userId)
+            ->orderBy('updated_at', 'desc')
+            ->get();
+
+        return response()->json([
+            'status' => 'success',
+            'data' => $histories,
+        ]);
+    }
+
+    /**
+     * Menyimpan / memperbarui riwayat percakapan AI.
+     */
+    public function saveChatHistory(Request $request)
+    {
+        $request->validate([
+            'session_id' => 'required|string',
+            'title' => 'required|string',
+            'messages' => 'required|array',
+        ]);
+
+        $userId = $request->user()->id;
+
+        $history = AiChatHistory::updateOrCreate(
+            [
+                'user_id' => $userId,
+                'session_id' => $request->input('session_id'),
+            ],
+            [
+                'title' => $request->input('title'),
+                'messages' => $request->input('messages'),
+            ]
+        );
+
+        return response()->json([
+            'status' => 'success',
+            'data' => $history,
+        ]);
+    }
+
+    /**
+     * Menghapus riwayat percakapan AI berdasarkan session_id.
+     */
+    public function deleteChatHistory(Request $request, $sessionId)
+    {
+        $userId = $request->user()->id;
+
+        AiChatHistory::where('user_id', $userId)
+            ->where('session_id', $sessionId)
+            ->delete();
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Sesi chat berhasil dihapus.',
+        ]);
+    }
+
+    /**
+     * Log AI usage.
+     */
+    private function logUsage(Request $request, string $action, string $model): void
+    {
+        try {
+            $user = $request->user();
+            if ($user) {
+                AiUsageLog::create([
+                    'user_id' => $user->id,
+                    'action' => $action,
+                    'model_used' => $model,
+                ]);
+            }
+        } catch (\Exception $e) {
+            Log::error('Gagal mencatat log penggunaan AI: '.$e->getMessage());
+        }
+    }
+}
+```
+
+---
+
+### C. Langkah 3: Menghapus Dialog/Modal Premium Sementara pada Aplikasi Flutter
+
+Di aplikasi Flutter (`lib/beranda/beranda.dart`), terdapat batasan pengecekan role `premium` sebelum pengguna dapat melampirkan gambar. Untuk membuka akses ini sementara bagi pengguna Free agar dapat mengunggah gambar menggunakan **Google Gemini AI Studio API Key** secara langsung:
+
+1. Buka berkas [lib/beranda/beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart).
+2. Cari kode di sekitar baris ke-1572:
+   ```dart
+   onPressed: () {
+     if (_userRole != 'premium') {
+       _showUpgradePremiumDialog(context);
+     } else {
+       pickImage(setStateSheet);
+     }
+   },
+   ```
+3. Ubah kode di atas dengan menghapus validasi `if (_userRole != 'premium')` sehingga menjadi seperti ini:
+   ```dart
+   onPressed: () {
+     pickImage(setStateSheet);
+   },
+   ```
+4. Simpan berkas dan lakukan hot-reload atau jalankan kembali aplikasi Flutter Anda.
+
+---
+
+## 35. Fitur Admin: Reset Rate Limit (Kuota AI) Pengguna
+
+Panduan ini menjelaskan cara menambahkan tombol **Reset Limit** di panel admin untuk mereset kuota harian AI pengguna tertentu (menghapus cache batasan AI dan log pemakaian hari ini).
+
+### Langkah 1: Tambahkan Route di Backend Laravel (`routes/web.php`)
+Buka berkas [routes/web.php](file:///c:/laragon/www/backend-M-wallet/routes/web.php) di folder backend Laravel Anda dan tambahkan route berikut di dalam grup middleware `auth` dan `verified`:
+
+```php
+    Route::post('users/{id}/reset-limit', function (int $id) {
+        // Keamanan: Hanya admin yang boleh mereset
+        if (auth()->user()?->role !== 'admin') {
+            abort(403, 'Unauthorized');
+        }
+
+        $today = now()->toDateString();
+        
+        // 1. Hapus cache rate limit
+        $cacheKey = "ai_usage:{$id}:{$today}";
+        \Illuminate\Support\Facades\Cache::store('file')->forget($cacheKey);
+
+        // 2. Hapus log penggunaan AI hari ini di database
+        \App\Models\AiUsageLog::where('user_id', $id)
+            ->whereDate('created_at', $today)
+            ->delete();
+
+        return redirect()->back()->with('message', 'Batas kuota AI pengguna berhasil di-reset.');
+    })->name('users.reset-limit');
+```
+
+### Langkah 2: Edit Tampilan React Inertia (`resources/js/pages/users/index.tsx`)
+Buka berkas [index.tsx](file:///c:/laragon/www/backend-M-wallet/resources/js/pages/users/index.tsx) dan lakukan modifikasi berikut:
+
+1. **Definisikan fungsi handler `handleResetLimit` di dalam komponen `UsersIndex` (di bawah baris state awal):**
+   ```typescript
+    const handleResetLimit = (userId: number, userName: string) => {
+        if (confirm(`Apakah Anda yakin ingin me-reset batas kuota AI untuk pengguna ${userName}?`)) {
+            router.post(`/users/${userId}/reset-limit`, {}, {
+                onSuccess: () => {
+                    // Halaman akan otomatis diperbarui oleh Inertia
+                },
+                onError: () => {
+                    alert('Gagal mereset batas kuota pengguna.');
+                }
+            });
+        }
+    };
+   ```
+
+2. **Tambahkan kolom header `Aksi` di bagian `<thead>` (sekitar baris ke-280):**
+   ```tsx
+                                    <tr>
+                                        <th className="px-6 py-4 cursor-pointer hover:text-blue-500" onClick={() => setSortOrder(sortOrder === 'id_asc' ? 'id_desc' : 'id_asc')}>
+                                            ID User {sortOrder === 'id_asc' ? '↑' : sortOrder === 'id_desc' ? '↓' : ''}
+                                        </th>
+                                        <th className="px-6 py-4">Nama & Email</th>
+                                        <th className="px-6 py-4">Role</th>
+                                        <th className="px-6 py-4">Kuota AI Hari Ini (Garis Usage)</th>
+                                        <th className="px-6 py-4">Tanggal Daftar</th>
+                                        <th className="px-6 py-4">Login Terbaru</th>
+                                        <th className="px-6 py-4 text-right">Aksi</th>
+                                    </tr>
+   ```
+
+3. **Tambahkan tombol reset di bagian `<tbody>` (sekitar baris ke-310):**
+   ```tsx
+                                            <td className="px-6 py-4 text-neutral-600 dark:text-neutral-300">
+                                                {formatLocalTime(usr.created_at)}
+                                            </td>
+                                            <td className="px-6 py-4">
+                                                <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${usr.last_login_at ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-400'}`}>
+                                                    <Clock className="size-3" />
+                                                    {formatLocalTime(usr.last_login_at)}
+                                                </span>
+                                            </td>
+                                            <td className="px-6 py-4 text-right">
+                                                <button
+                                                    onClick={() => handleResetLimit(usr.id, usr.name)}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/30 dark:bg-red-950/20 dark:text-red-400 dark:hover:bg-red-950/50 transition-colors shadow-sm"
+                                                    title="Reset kuota AI hari ini"
+                                                >
+                                                    <RefreshCw className="size-3.5" />
+                                                    Reset Limit
+                                                </button>
+                                            </td>
+   ```
+
+
+
+

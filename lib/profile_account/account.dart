@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:image_picker/image_picker.dart';
 import '../main.dart'; // Import isDarkModeNotifier
 import '../responsive_helper.dart';
 import '../services/api_service.dart';
@@ -135,8 +136,8 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
 
   // --- HAPUS AKUN ---
   Future<void> _deleteAccount() async {
-    // Dialog konfirmasi pertama
-    final bool? firstConfirm = await showDialog<bool>(
+    // Dialog konfirmasi hapus akun
+    final bool? confirm = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -149,13 +150,13 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
           ],
         ),
         content: const Text(
-          'Semua data Anda (transaksi, profil, dll) akan dihapus permanen dan TIDAK BISA dikembalikan.\n\nApakah Anda yakin ingin menghapus akun ini?',
-          style: TextStyle(fontSize: 14, height: 1.5),
+          'Anda yakin ingin menghapus akun? Semua data transaksi dan profil Anda akan dihapus permanen.',
+          style: TextStyle(fontSize: 14, height: 1.4),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+            child: const Text('Tidak', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
@@ -164,69 +165,13 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
-            child: const Text('Ya, Lanjutkan'),
+            child: const Text('Ya', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
     );
 
-    if (firstConfirm != true || !mounted) return;
-
-    // Dialog konfirmasi kedua — ketik 'HAPUS'
-    final TextEditingController confirmController = TextEditingController();
-    final bool? finalConfirm = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text(
-            'Konfirmasi Terakhir',
-            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFE74C3C)),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Ketik HAPUS untuk melanjutkan:',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: confirmController,
-                onChanged: (_) => setDialogState(() {}),
-                decoration: InputDecoration(
-                  hintText: 'HAPUS',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Batal', style: TextStyle(color: Colors.grey)),
-            ),
-            ElevatedButton(
-              onPressed: confirmController.text == 'HAPUS'
-                  ? () => Navigator.pop(ctx, true)
-                  : null,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFE74C3C),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: const Text('Hapus Permanen'),
-            ),
-          ],
-        ),
-      ),
-    );
-    confirmController.dispose();
-
-    if (finalConfirm != true || !mounted) return;
+    if (confirm != true || !mounted) return;
 
     // Proses hapus akun
     try {
@@ -258,7 +203,7 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
         Navigator.of(context, rootNavigator: true).pop(); // Tutup loading
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(e.toString()),
+            content: Text('Gagal menghapus akun: $e'),
             backgroundColor: const Color(0xFFE74C3C),
           ),
         );
@@ -405,13 +350,16 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
                             _avatarType == 'preset' && _avatarIndex == idx;
 
                         return GestureDetector(
-                          onTap: () {
+                          onTap: () async {
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('profile_avatar_type', 'preset');
+                            await prefs.setInt('profile_avatar_index', idx);
                             setState(() {
                               _avatarType = 'preset';
                               _avatarIndex = idx;
                             });
                             setModalState(() {});
-                            Navigator.pop(context);
+                            if (context.mounted) Navigator.pop(context);
                           },
                           child: Container(
                             margin: const EdgeInsets.only(right: 12),
@@ -439,7 +387,7 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Tombol Unggah dari Galeri (Opsional)
+                  // Tombol Unggah dari Galeri
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton.icon(
@@ -448,10 +396,10 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
                         _pickImageFromGallery();
                       },
                       icon: const Icon(Icons.photo_library_outlined),
-                      label: const Text('Pilih dari Galeri HP'),
+                      label: const Text('Pilih dari Galeri HP (Maks 5 MB)'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF03254C),
-                        side: const BorderSide(color: Color(0xFF03254C)),
+                        foregroundColor: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                        side: BorderSide(color: isDarkMode ? Colors.white38 : const Color(0xFF03254C)),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -469,19 +417,62 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
     );
   }
 
-  // Simulasi/Fungsi Pick Image
+  // Fungsi Pick Image dari Galeri dengan Validasi Maksimal 5 MB
   Future<void> _pickImageFromGallery() async {
-    // Catatan: Jika ingin menggunakan galeri asli, user perlu install package `image_picker`
-    // Di sini kita tunjukkan dialog informasi dan opsi set mock path atau menggunakan file
-    // Untuk saat ini jika library belum dipasang, berikan notifikasi.
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Catatan: Silakan pasang plugin `image_picker` di pubspec.yaml terlebih dahulu untuk memilih file gambar dari galeri.',
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+      );
+
+      if (image == null) return; // User membatalkan pemilihan gambar
+
+      final File file = File(image.path);
+      final int fileSizeInBytes = await file.length();
+      final double fileSizeInMB = fileSizeInBytes / (1024 * 1024);
+
+      if (fileSizeInMB > 5.0) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Ukuran file terlalu besar (${fileSizeInMB.toStringAsFixed(1)} MB)! Maksimal ukuran gambar adalah 5 MB.',
+            ),
+            backgroundColor: const Color(0xFFE74C3C),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      // Simpan ke SharedPreferences & update state
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('profile_avatar_type', 'file');
+      await prefs.setString('profile_image_path', image.path);
+
+      setState(() {
+        _avatarType = 'file';
+        _avatarPath = image.path;
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Foto profil berhasil diperbarui!'),
+          backgroundColor: Color(0xFF2ECC71),
+          behavior: SnackBarBehavior.floating,
         ),
-        duration: Duration(seconds: 4),
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memilih gambar dari galeri: $e'),
+          backgroundColor: const Color(0xFFE74C3C),
+        ),
+      );
+    }
   }
 
   // Builder Widget Avatar Tampilan
