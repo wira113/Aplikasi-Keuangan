@@ -45,13 +45,15 @@ Route::middleware('auth')->group(function () {
     Route::get('/charts', [ChartController::class, 'index'])->name('charts.index');
 
      Route::get('/users',   [AdminUserController::class, 'index'])->name('admin.users');
-        Route::get('/admins',  [AdminUserController::class, 'admins'])->name('admin.admins');
-        Route::delete('/users/{user}', [AdminUserController::class, 'destroy'])->name('admin.users.destroy');
+     Route::get('/admins',  [AdminUserController::class, 'admins'])->name('admin.admins');
+     Route::delete('/users/{user}', [AdminUserController::class, 'destroy'])->name('admin.users.destroy');
+     Route::post('/users/{id}/reset-limit', [AdminUserController::class, 'resetLimit'])->name('admin.users.reset-limit');
 
     Route::middleware(['auth', 'admin'])->prefix('atmin')->group(function () {
         Route::get('/',        [AdminDashboardController::class, 'index'])->name('admin.dashboard');
         Route::get('/users',   [AdminUserController::class, 'index'])->name('admin.users');
         Route::get('/admins',  [AdminUserController::class, 'admins'])->name('admin.admins');
         Route::delete('/users/{user}', [AdminUserController::class, 'destroy'])->name('admin.users.destroy');
+        Route::post('/users/{id}/reset-limit', [AdminUserController::class, 'resetLimit'])->name('admin.users.reset-limit');
     });
 });

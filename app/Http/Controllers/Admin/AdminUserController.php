@@ -61,4 +61,31 @@ class AdminUserController extends Controller
 
         return back()->with('success', 'User berhasil dihapus!');
     }
+
+    public function resetLimit(int $id): RedirectResponse
+    {
+        // Keamanan: Hanya admin yang boleh mereset
+        if (Auth::user()?->role !== 'admin' && Auth::user()?->is_admin !== true) {
+            abort(403, 'Unauthorized');
+        }
+
+        $today = now()->toDateString();
+        
+        // 1. Hapus cache rate limit
+        $cacheKey = "ai_usage:{$id}:{$today}";
+        \Illuminate\Support\Facades\Cache::store('file')->forget($cacheKey);
+
+        // 2. Hapus log penggunaan AI hari ini di database
+        try {
+            if (class_exists(\App\Models\AiUsageLog::class)) {
+                \App\Models\AiUsageLog::where('user_id', $id)
+                    ->whereDate('created_at', $today)
+                    ->delete();
+            }
+        } catch (\Exception $e) {
+            // Abaikan jika model/tabel belum dibuat
+        }
+
+        return back()->with('success', 'Batas kuota AI pengguna berhasil di-reset.');
+    }
 }

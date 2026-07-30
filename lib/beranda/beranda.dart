@@ -1042,8 +1042,8 @@ class _BerandaPageState extends State<BerandaPage> {
       
       await _incrementAILimit();
       
-      if (_currentAiSessionId != null) {
-        await ApiService.saveAiChatHistory(_currentAiSessionId!, "Sesi Asisten Keuangan", messages);
+      if (_currentAiSessionId.isNotEmpty) {
+        await ApiService.saveAiChatHistory(_currentAiSessionId, "Sesi Asisten Keuangan", messages);
       }
 
     } catch (e) {
@@ -1196,6 +1196,7 @@ class _BerandaPageState extends State<BerandaPage> {
 
     // Helper simpan ke database local (SharedPreferences)
     // Helper simpan ke database local (SharedPreferences) dan sinkron ke server Laravel
+    /*
     Future<bool> saveAITransaction(String title, double amount, bool isExpense, String paymentMethod) async {
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -1282,6 +1283,7 @@ class _BerandaPageState extends State<BerandaPage> {
         return false;
       }
     }
+    */
 
 
 
@@ -1632,6 +1634,10 @@ class _BerandaPageState extends State<BerandaPage> {
                                  return;
                                }
                                final imageToUpload = selectedImage;
+                               setStateSheet(() {
+                                 textController.clear();
+                                 selectedImage = null;
+                               });
                                await _handleUserMessage(
                                  text: text,
                                  imageToUpload: imageToUpload,
@@ -1661,6 +1667,10 @@ class _BerandaPageState extends State<BerandaPage> {
                                 return;
                               }
                               final imageToUpload = selectedImage;
+                              setStateSheet(() {
+                                textController.clear();
+                                selectedImage = null;
+                              });
                               await _handleUserMessage(
                                 text: text,
                                 imageToUpload: imageToUpload,
@@ -1684,6 +1694,7 @@ class _BerandaPageState extends State<BerandaPage> {
     );
   }
 
+  /*
   // Menampilkan Dialog Ajakan Upgrade Premium
   void _showUpgradePremiumDialog(BuildContext context) {
     showDialog(
@@ -1727,6 +1738,7 @@ class _BerandaPageState extends State<BerandaPage> {
       },
     );
   }
+  */
 
   // Melakukan Upgrade Akun ke Premium
   Future<void> _upgradeUserToPremium() async {
@@ -2297,28 +2309,33 @@ class _BerandaPageState extends State<BerandaPage> {
                       child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Selamat Datang,',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.white.withAlpha(180),
-                              fontWeight: FontWeight.w400,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Selamat Datang,',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: Colors.white.withAlpha(180),
+                                fontWeight: FontWeight.w400,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _userName,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
+                            const SizedBox(height: 4),
+                            Text(
+                              _userName,
+                              style: const TextStyle(
+                                fontSize: 20,
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 12),
                       Row(
                         children: [
                           // Tombol Lonceng Notifikasi dengan Badge

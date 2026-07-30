@@ -191,28 +191,64 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
           );
         }
       } catch (e) {
-        _failedAttempts++;
-        _shakeController.forward(from: 0.0); // Shake saat error
-
-        if (_failedAttempts >= _maxAttempts) {
+        final errorMsg = e.toString().toLowerCase();
+        
+        // Pengecekan jika error merupakan kegagalan koneksi atau timeout
+        if (errorMsg.contains('koneksi') || 
+            errorMsg.contains('timeout') || 
+            errorMsg.contains('socketexception') || 
+            errorMsg.contains('timeoutexception') ||
+            errorMsg.contains('internet') || 
+            errorMsg.contains('tidak dapat terhubung') ||
+            errorMsg.contains('refused') || 
+            errorMsg.contains('host')) {
+          
           setState(() {
-            _lockoutUntil = DateTime.now().add(Duration(minutes: _lockoutMinutes));
-            _failedAttempts = 0;
-            _delaySeconds = 0;
-            _showForgotHint = true;
-            _loginErrorMsg = 'Akun dikunci 5 menit karena terlalu banyak percobaan.';
+            _loginErrorMsg = e.toString().replaceAll('Exception: ', '');
           });
-          _startProgressiveDelay(_lockoutMinutes * 60);
+          _shakeController.forward(from: 0.0);
+          
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(_loginErrorMsg ?? 'Koneksi internet bermasalah atau server down.'),
+                backgroundColor: const Color(0xFFE67E22),
+                duration: const Duration(seconds: 3),
+              ),
+            );
+          }
         } else {
-          final delay = _getProgressiveDelay(_failedAttempts);
-          final attemptsLeft = _maxAttempts - _failedAttempts;
+          // Hanya hitung percobaan gagal jika error disebabkan salah password/kredensial
+          _failedAttempts++;
+          _shakeController.forward(from: 0.0); // Shake saat error
 
-          setState(() {
-            if (_failedAttempts >= 2) _showForgotHint = true;
-            _loginErrorMsg = 'Password salah. $attemptsLeft percobaan tersisa.';
-          });
+          if (_failedAttempts >= _maxAttempts) {
+            setState(() {
+              _lockoutUntil = DateTime.now().add(Duration(minutes: _lockoutMinutes));
+              _failedAttempts = 0;
+              _delaySeconds = 0;
+              _showForgotHint = true;
+              _loginErrorMsg = 'Akun dikunci 5 menit karena terlalu banyak percobaan.';
+            });
+            _startProgressiveDelay(_lockoutMinutes * 60);
+          } else {
+            final delay = _getProgressiveDelay(_failedAttempts);
+            final attemptsLeft = _maxAttempts - _failedAttempts;
 
-          if (delay > 0) _startProgressiveDelay(delay);
+            setState(() {
+              if (_failedAttempts >= 2) _showForgotHint = true;
+              final customMsg = e.toString().replaceAll('Exception: ', '');
+              if (customMsg.isNotEmpty && 
+                  !customMsg.contains('password salah') && 
+                  !customMsg.contains('email atau password salah')) {
+                _loginErrorMsg = '$customMsg. $attemptsLeft percobaan tersisa.';
+              } else {
+                _loginErrorMsg = 'Email atau password salah. $attemptsLeft percobaan tersisa.';
+              }
+            });
+
+            if (delay > 0) _startProgressiveDelay(delay);
+          }
         }
       } finally {
         if (mounted) setState(() => _isLoading = false);

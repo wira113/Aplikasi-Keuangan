@@ -277,7 +277,7 @@ class _ReceiptDetailPageState extends State<ReceiptDetailPage> {
                 imageUrl,
                 fit: BoxFit.cover,
                 width: double.infinity,
-                errorBuilder: (_, __, ___) => Container(
+                errorBuilder: (_, _, _) => Container(
                   color: _kCard,
                   child: const Center(
                     child: Column(
@@ -708,7 +708,7 @@ class _FullscreenImagePage extends StatelessWidget {
           child: Image.network(
             imageUrl,
             fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Column(
+            errorBuilder: (_, _, _) => const Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.broken_image_rounded,

@@ -5,7 +5,6 @@ import 'package:flutter/material.dart'; // Tambahkan ini (menggantikan foundatio
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_messaging/firebase_messaging.dart'; // Tambahkan ini
-import 'package:http/http.dart' as http; // Tambahkan ini
 import '../main.dart'; // Untuk mengakses flutterLocalNotificationsPlugin
 import '../profile_account/blog_detail.dart'; // Tambahkan ini
 import 'api_service.dart'; // Tambahkan ini

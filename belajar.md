@@ -22414,6 +22414,392 @@ Buka file [AiController.php](file:///c:/laragon/www/backend-M-wallet/app/Http/Co
     }
 ```
 
+---
+
+## 5. Penanganan Error Koneksi & Timeout saat Login dan Register
+
+Panduan ini membahas cara mengatasi dan memperbaiki penanganan error (error handling) saat proses login dan registrasi ketika server mengalami kendala (lambat merespons, down, atau tidak ada koneksi internet).
+
+### Permasalahan Utama:
+1. **Pesan Error Kurang Informatif**: Saat server mati atau koneksi timeout, aplikasi melempar log teknis mentah (seperti `SocketException` atau `TimeoutException`) langsung ke pengguna atau bahkan salah mengartikannya sebagai kesalahan password.
+2. **Brute Force Lockout Bertambah**: Pada login biasa, setiap kegagalan koneksi dihitung sebagai percobaan login gagal (`_failedAttempts` bertambah), sehingga akun pengguna terancam terkunci secara tidak adil meskipun password yang dimasukkan sudah benar.
+
+---
+
+### Langkah 1: Tambahkan Helper Error di [api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart)
+
+Buka file `lib/services/api_service.dart` dan tambahkan helper method `_handleError` di dalam class `ApiService` untuk menerjemahkan pengecualian (exceptions) HTTP menjadi pesan yang mudah dimengerti pengguna.
+
+#### Kode Baru yang Perlu Ditambahkan:
+```dart
+  // Helper untuk memformat error koneksi / timeout agar lebih ramah bagi pengguna
+  static Exception _handleError(dynamic e) {
+    debugPrint('[ApiService] Detail Error: $e');
+    final String message = e.toString().replaceAll('Exception: ', '');
+    
+    if (e is SocketException || 
+        message.contains('SocketException') || 
+        message.contains('Network is unreachable') || 
+        message.contains('Connection refused') ||
+        message.contains('Failed host lookup')) {
+      return const HttpException('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
+    } else if (e is TimeoutException || 
+               message.contains('TimeoutException') || 
+               message.contains('future not completed')) {
+      return const HttpException('Koneksi timeout. Server lambat merespons.');
+    }
+    
+    return Exception(message);
+  }
+```
+
+#### Terapkan pada Method API di `api_service.dart`:
+Ubah bagian `catch (e)` pada setiap fungsi API (khususnya `register`, `login`, `forgotPassword`, `resetPassword`, dll.) agar menggunakan helper di atas:
+
+##### Sebelum:
+```dart
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+```
+
+##### Sesudah:
+```dart
+    } catch (e) {
+      throw _handleError(e);
+    }
+```
+
+---
+
+### Langkah 2: Edit Error Handling pada Login Biasa di [login.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/Login/login.dart)
+
+Buka file `lib/Login/login.dart` dan perbarui fungsi `_handleLogin` (sekitar baris ke-193) agar tidak menambah percobaan gagal (`_failedAttempts`) ketika terjadi masalah koneksi, serta menampilkan pesan error yang sesuai.
+
+#### Sebelum (Baris 193 - 219):
+```dart
+      } catch (e) {
+        _failedAttempts++;
+        _shakeController.forward(from: 0.0); // Shake saat error
+
+        if (_failedAttempts >= _maxAttempts) {
+          setState(() {
+            _lockoutUntil = DateTime.now().add(Duration(minutes: _lockoutMinutes));
+            _failedAttempts = 0;
+            _delaySeconds = 0;
+            _showForgotHint = true;
+            _loginErrorMsg = 'Akun dikunci 5 menit karena terlalu banyak percobaan.';
+          });
+          _startProgressiveDelay(_lockoutMinutes * 60);
+        } else {
+          final delay = _getProgressiveDelay(_failedAttempts);
+          final attemptsLeft = _maxAttempts - _failedAttempts;
+
+          setState(() {
+            if (_failedAttempts >= 2) _showForgotHint = true;
+            _loginErrorMsg = 'Password salah. $attemptsLeft percobaan tersisa.';
+          });
+
+          if (delay > 0) _startProgressiveDelay(delay);
+        }
+      } finally {
+```
+
+#### Sesudah (Ganti dengan kode ini):
+```dart
+      } catch (e) {
+        final errorMsg = e.toString().toLowerCase();
+        
+        // Pengecekan jika error merupakan kegagalan koneksi atau timeout
+        if (errorMsg.contains('koneksi') || 
+            errorMsg.contains('timeout') || 
+            errorMsg.contains('socketexception') || 
+            errorMsg.contains('timeoutexception') ||
+            errorMsg.contains('internet') || 
+            errorMsg.contains('tidak dapat terhubung') ||
+            errorMsg.contains('refused') || 
+            errorMsg.contains('host')) {
+          
+          setState(() {
+            _loginErrorMsg = e.toString().replaceAll('Exception: ', '');
+          });
+          _shakeController.forward(from: 0.0);
+          
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(_loginErrorMsg ?? 'Koneksi internet bermasalah atau server down.'),
+                backgroundColor: const Color(0xFFE67E22),
+                duration: const Duration(seconds: 3),
+              ),
+            );
+          }
+        } else {
+          // Hanya hitung percobaan gagal jika error disebabkan salah password/kredensial
+          _failedAttempts++;
+          _shakeController.forward(from: 0.0); // Shake saat error
+
+          if (_failedAttempts >= _maxAttempts) {
+            setState(() {
+              _lockoutUntil = DateTime.now().add(Duration(minutes: _lockoutMinutes));
+              _failedAttempts = 0;
+              _delaySeconds = 0;
+              _showForgotHint = true;
+              _loginErrorMsg = 'Akun dikunci 5 menit karena terlalu banyak percobaan.';
+            });
+            _startProgressiveDelay(_lockoutMinutes * 60);
+          } else {
+            final delay = _getProgressiveDelay(_failedAttempts);
+            final attemptsLeft = _maxAttempts - _failedAttempts;
+
+            setState(() {
+              if (_failedAttempts >= 2) _showForgotHint = true;
+              final customMsg = e.toString().replaceAll('Exception: ', '');
+              if (customMsg.isNotEmpty && 
+                  !customMsg.contains('password salah') && 
+                  !customMsg.contains('email atau password salah')) {
+                _loginErrorMsg = '$customMsg. $attemptsLeft percobaan tersisa.';
+              } else {
+                _loginErrorMsg = 'Email atau password salah. $attemptsLeft percobaan tersisa.';
+              }
+            });
+
+            if (delay > 0) _startProgressiveDelay(delay);
+          }
+        }
+      } finally {
+```
+
+---
+
+### Langkah 3: Pengujian Mandiri
+
+1. **Simulasi Offline (Tidak Ada Internet)**:
+   - Matikan koneksi internet (Wi-Fi/Data) pada perangkat HP Anda atau matikan mode internet di Emulator.
+   - Coba lakukan login atau registrasi.
+   - **Hasil yang Diharapkan**: Aplikasi menampilkan SnackBar oranye `"Tidak dapat terhubung ke server. Periksa koneksi internet Anda."` dan sisa percobaan login **tidak** berkurang.
+
+2. **Simulasi Server Down**:
+   - Jika server backend mati, coba jalankan login atau registrasi.
+   - **Hasil yang Diharapkan**: Aplikasi mendeteksi timeout atau penolakan koneksi dan menampilkan SnackBar oranye `"Koneksi timeout. Server lambat merespons."` tanpa mengunci akun Anda.
+
+---
+
+## 6. Penyesuaian Teks Nama Panjang & Loading Hapus Akun
+
+Perbaikan tambahan untuk menangani masalah antarmuka pada nama pengguna yang panjang dan durasi pemuatan (loading) yang tidak merespons secara informatif ketika menghapus akun.
+
+### Permasalahan:
+1. **Nama Panjang di Dashboard Beranda**: Nama pengguna yang terlalu panjang (seperti *"Made Surya Darmawan Rijasa"*) pada header dashboard berpotensi menabrak/mendesak tombol notifikasi di sebelah kanan sehingga menyebabkan layout overflow pada layar yang lebih kecil.
+2. **Loading Hapus Akun Menggantung**: Fungsi `deleteAccount()` tidak dibungkus dengan `try-catch`, menyebabkan jika server down atau lambat merespons, layar loading (`CircularProgressIndicator`) menggantung secara permanen tanpa SnackBar kegagalan yang jelas bagi pengguna.
+
+---
+
+### Langkah 1: Bungkus Column Nama dengan Expanded di [beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart)
+
+Buka file `lib/beranda/beranda.dart` dan ubah struktur Row header Selamat Datang agar Column dibungkus `Expanded` dan dibatasi `maxLines: 1` dengan `TextOverflow.ellipsis`:
+
+```dart
+// Sebelum:
+Column(
+  crossAxisAlignment: CrossAxisAlignment.start,
+  children: [
+    Text('Selamat Datang,'),
+    const SizedBox(height: 4),
+    Text(_userName, style: TextStyle(...)),
+  ],
+)
+
+// Sesudah:
+Expanded(
+  child: Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        'Selamat Datang,',
+        style: TextStyle(
+          fontSize: 14,
+          color: Colors.white.withAlpha(180),
+          fontWeight: FontWeight.w400,
+        ),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        _userName,
+        style: const TextStyle(
+          fontSize: 20,
+          color: Colors.white,
+          fontWeight: FontWeight.bold,
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis, // Potong rapi dengan titik tiga jika nama terlalu panjang
+      ),
+    ],
+  ),
+),
+const SizedBox(width: 12), // Jarak aman sebelum tombol notifikasi
+```
+
+---
+
+### Langkah 2: Tambahkan Try-Catch pada Hapus Akun di [api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart)
+
+Buka file `lib/services/api_service.dart` dan bungkus logika `deleteAccount()` dengan try-catch agar error timeout / jaringan lambat dapat diidentifikasi oleh helper `_handleError(e)` secara cepat:
+
+```dart
+  static Future<void> deleteAccount() async {
+    try {
+      final String? token = await _getSecureToken();
+
+      if (token == null || token.isEmpty) {
+        throw Exception('Sesi tidak valid. Silakan login ulang.');
+      }
+
+      final response = await http.delete(
+        Uri.parse('$baseUrl/account'),
+        headers: await _signedHeaders(token: token),
+      ).timeout(const Duration(seconds: 8));
+
+      if (response.statusCode != 200) {
+        final data = jsonDecode(response.body);
+        throw Exception(data['message'] ?? 'Gagal menghapus akun dari server.');
+      }
+
+      await SocialAuthService.logoutAllProviders();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.clear();
+      await _deleteSecureToken();
+    } catch (e) {
+      throw _handleError(e); // Memetakan timeout / socket exception secara tepat
+    }
+  }
+```
+
+---
+
+## 7. Perbaikan Bug Input Teks Chat Asisten AI Tersangkut setelah Enter / Kirim
+
+### Permasalahan
+Ketika pengguna mengirimkan pesan ke **Asisten AI Walletku** baik dengan menekan tombol **Enter** di keyboard (`onSubmitted`) maupun mengetuk tombol **Send** di UI (`onPressed` pada IconButton), teks yang telah diketik tidak otomatis terhapus (tetap tersangkut di dalam `TextField`). Selain itu, jika terdapat preview gambar yang dipilih, gambar tersebut juga tidak otomatis tereset setelah dikirim.
+
+### Penyebab
+Di dalam file [beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart), pada callback `onSubmitted` milik `TextField` dan `onPressed` milik `IconButton` (Send), aplikasi langsung memanggil `_handleUserMessage` dengan teks dan file gambar yang diekstrak, tetapi **tidak pernah memanggil `textController.clear()` maupun menyetel `selectedImage = null`** untuk memperbarui state UI secara instan.
+
+### Langkah Solusi (Modifikasi Mandiri)
+
+Buka file [beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart), temukan baris `onSubmitted` di dalam `TextField` (sekitar baris 1627) dan tombol `IconButton` (sekitar baris 1656), lalu tambahkan pembersihan `textController` dan penihilan `selectedImage` di dalam callback `setStateSheet` sesaat sebelum mengirim pesan.
+
+Berikut adalah detail perubahan kodenya:
+
+#### 1. Pada Bagian `onSubmitted` Milik `TextField`
+
+Ubah kode di sekitar baris 1627 menjadi:
+
+```dart
+// Sebelum:
+onSubmitted: (val) async {
+  final text = textController.text.trim();
+  if (text.isEmpty && selectedImage == null) return;
+  final hasQuota = await _checkAILimit();
+  if (!hasQuota) {
+    if (!context.mounted) return;
+    _showPremiumModal(context);
+    return;
+  }
+  final imageToUpload = selectedImage;
+  await _handleUserMessage(
+    text: text,
+    imageToUpload: imageToUpload,
+    setStateSheet: setStateSheet,
+    scrollToBottom: scrollToBottom,
+    messages: messages,
+  );
+  loadLocalUsage(setStateSheet);
+},
+
+// Sesudah (Ganti dengan kode ini):
+onSubmitted: (val) async {
+  final text = textController.text.trim();
+  if (text.isEmpty && selectedImage == null) return;
+  final hasQuota = await _checkAILimit();
+  if (!hasQuota) {
+    if (!context.mounted) return;
+    _showPremiumModal(context);
+    return;
+  }
+  final imageToUpload = selectedImage;
+  // Clear input teks dan reset pilihan gambar di UI
+  setStateSheet(() {
+    textController.clear();
+    selectedImage = null;
+  });
+  await _handleUserMessage(
+    text: text,
+    imageToUpload: imageToUpload,
+    setStateSheet: setStateSheet,
+    scrollToBottom: scrollToBottom,
+    messages: messages,
+  );
+  loadLocalUsage(setStateSheet);
+},
+```
+
+#### 2. Pada Bagian `onPressed` Milik `IconButton` (Tombol Kirim)
+
+Ubah kode di sekitar baris 1656 menjadi:
+
+```dart
+// Sebelum:
+onPressed: () async {
+  final text = textController.text.trim();
+  if (text.isEmpty && selectedImage == null) return;
+  final hasQuota = await _checkAILimit();
+  if (!hasQuota) {
+    if (!context.mounted) return;
+    _showPremiumModal(context);
+    return;
+  }
+  final imageToUpload = selectedImage;
+  await _handleUserMessage(
+    text: text,
+    imageToUpload: imageToUpload,
+    setStateSheet: setStateSheet,
+    scrollToBottom: scrollToBottom,
+    messages: messages,
+  );
+  loadLocalUsage(setStateSheet);
+},
+
+// Sesudah (Ganti dengan kode ini):
+onPressed: () async {
+  final text = textController.text.trim();
+  if (text.isEmpty && selectedImage == null) return;
+  final hasQuota = await _checkAILimit();
+  if (!hasQuota) {
+    if (!context.mounted) return;
+    _showPremiumModal(context);
+    return;
+  }
+  final imageToUpload = selectedImage;
+  // Clear input teks dan reset pilihan gambar di UI
+  setStateSheet(() {
+    textController.clear();
+    selectedImage = null;
+  });
+  await _handleUserMessage(
+    text: text,
+    imageToUpload: imageToUpload,
+    setStateSheet: setStateSheet,
+    scrollToBottom: scrollToBottom,
+    messages: messages,
+  );
+  loadLocalUsage(setStateSheet);
+},
+```
+
+
+
+
 
 
 

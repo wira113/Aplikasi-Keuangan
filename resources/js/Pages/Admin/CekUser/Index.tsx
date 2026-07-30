@@ -23,6 +23,19 @@ export default function AdminUsers({ users }: Props) {
         }
     };
 
+    const handleResetLimit = (userId: number, userName: string) => {
+        if (confirm(`Apakah Anda yakin ingin me-reset batas kuota AI untuk pengguna ${userName}?`)) {
+            router.post(`/users/${userId}/reset-limit`, {}, {
+                onSuccess: () => {
+                    // Halaman akan otomatis diperbarui oleh Inertia
+                },
+                onError: () => {
+                    alert('Gagal mereset batas kuota pengguna.');
+                }
+            });
+        }
+    };
+
     return (
         <AdminLayout header="Kelola User">
             <Head title="Kelola User" />
@@ -102,14 +115,22 @@ export default function AdminUsers({ users }: Props) {
                                         {user.joined}
                                     </td>
                                     <td className="px-6 py-4 text-center">
-                                        <button
-                                            onClick={() =>
-                                                handleDelete(user.id, user.name)
-                                            }
-                                            className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-100"
-                                        >
-                                            🗑️ Hapus
-                                        </button>
+                                        <div className="flex items-center justify-center gap-2">
+                                            <button
+                                                onClick={() => handleResetLimit(user.id, user.name)}
+                                                className="rounded-lg bg-orange-50 px-3 py-1.5 text-xs font-semibold text-orange-600 transition-colors hover:bg-orange-100"
+                                            >
+                                                🔄 Reset Limit
+                                            </button>
+                                            <button
+                                                onClick={() =>
+                                                    handleDelete(user.id, user.name)
+                                                }
+                                                className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-100"
+                                            >
+                                                🗑️ Hapus
+                                            </button>
+                                        </div>
                                     </td>
                                 </tr>
                             ))}

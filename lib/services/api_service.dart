@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -98,6 +99,26 @@ class ApiService {
     return headers;
   }
 
+  // Helper untuk memformat error koneksi / timeout agar lebih ramah bagi pengguna
+  static Exception _handleError(dynamic e) {
+    debugPrint('[ApiService] Detail Error: $e');
+    final String message = e.toString().replaceAll('Exception: ', '');
+    
+    if (e is SocketException || 
+        message.contains('SocketException') || 
+        message.contains('Network is unreachable') || 
+        message.contains('Connection refused') ||
+        message.contains('Failed host lookup')) {
+      return const HttpException('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
+    } else if (e is TimeoutException || 
+               message.contains('TimeoutException') || 
+               message.contains('future not completed')) {
+      return const HttpException('Koneksi timeout. Server lambat merespons.');
+    }
+    
+    return Exception(message);
+  }
+
   // --- REGISTRASI AKUN BARU ---
   static Future<Map<String, dynamic>> register(
       String name, String email, String password, String passwordConfirmation) async {
@@ -132,7 +153,7 @@ class ApiService {
         throw Exception(errorMessage);
       }
     } catch (e) {
-      throw Exception(e.toString().replaceAll('Exception: ', ''));
+      throw _handleError(e);
     }
   }
 
@@ -186,7 +207,7 @@ class ApiService {
         throw Exception(errorMessage);
       }
     } catch (e) {
-      throw Exception(e.toString().replaceAll('Exception: ', ''));
+      throw _handleError(e);
     }
   }
 
@@ -268,29 +289,33 @@ class ApiService {
 
   // --- HAPUS AKUN USER ---
   static Future<void> deleteAccount() async {
-    final String? token = await _getSecureToken();
+    try {
+      final String? token = await _getSecureToken();
 
-    if (token == null || token.isEmpty) {
-      throw Exception('Sesi tidak valid. Silakan login ulang.');
+      if (token == null || token.isEmpty) {
+        throw Exception('Sesi tidak valid. Silakan login ulang.');
+      }
+
+      // [STEP 1] Kirim request DELETE ke backend DULU
+      // Harus berhasil sebelum data lokal dibersihkan
+      final response = await http.delete(
+        Uri.parse('$baseUrl/account'),
+        headers: await _signedHeaders(token: token), // Pakai HMAC signed headers
+      ).timeout(const Duration(seconds: 8));
+
+      if (response.statusCode != 200) {
+        final data = jsonDecode(response.body);
+        throw Exception(data['message'] ?? 'Gagal menghapus akun dari server.');
+      }
+
+      // [STEP 2] Backend berhasil hapus → baru clear semua data lokal
+      await SocialAuthService.logoutAllProviders();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.clear();
+      await _deleteSecureToken();
+    } catch (e) {
+      throw _handleError(e);
     }
-
-    // [STEP 1] Kirim request DELETE ke backend DULU
-    // Harus berhasil sebelum data lokal dibersihkan
-    final response = await http.delete(
-      Uri.parse('$baseUrl/account'),
-      headers: await _signedHeaders(token: token), // Pakai HMAC signed headers
-    ).timeout(const Duration(seconds: 8));
-
-    if (response.statusCode != 200) {
-      final data = jsonDecode(response.body);
-      throw Exception(data['message'] ?? 'Gagal menghapus akun dari server.');
-    }
-
-    // [STEP 2] Backend berhasil hapus → baru clear semua data lokal
-    await SocialAuthService.logoutAllProviders();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
-    await _deleteSecureToken();
   }
 
   // --- REQUEST RESET PASSWORD (SEND OTP) ---
