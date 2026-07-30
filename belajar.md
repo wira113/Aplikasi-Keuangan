@@ -22266,6 +22266,156 @@ Buka berkas [index.tsx](file:///c:/laragon/www/backend-M-wallet/resources/js/pag
                                             </td>
    ```
 
+---
+
+## 3. Peningkatan Limit Harian AI ke 15x dan Penambahan Garis Pemakaian (Progress Bar)
+
+Berikut adalah panduan lengkap untuk merubah limit harian AI dari 5x menjadi 15x, serta menampilkan progress bar (garis pemakaian) pada Bottom Sheet Asisten AI.
+
+### Langkah 1: Konfigurasi di Backend Laravel (`backend-M-wallet`)
+
+1. **Ubah file `.env` di backend Laravel:**
+   Tambahkan atau ubah baris berikut pada berkas `.env` backend Anda untuk mengubah batas harian menjadi 15:
+   ```env
+   AI_DAILY_LIMIT=15
+   ```
+
+2. **Ubah fallback di berkas `config/services.php` (Baris 50):**
+   Buka file [services.php](file:///c:/laragon/www/backend-M-wallet/config/services.php) dan sesuaikan default nilai jika `.env` tidak terdefinisi:
+   ```php
+   'api' => [
+       'hmac_secret' => env('API_HMAC_SECRET'),
+       'ai_daily_limit' => env('AI_DAILY_LIMIT', 15), // Ubah angka 5 menjadi 15
+   ],
+   ```
+
+---
+
+### Langkah 2: Edit Kode Lokal Flutter (`aplikasi_keuangan`)
+
+Buka file [beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart) dan lakukan perubahan berikut:
+
+1. **Ubah batas limit AI lokal (Sekitar Baris 1097):**
+   Cari baris `int aiLimit = isPremium ? 50 : 5;` dan ubah menjadi:
+   ```dart
+   int aiLimit = isPremium ? 50 : 15;
+   ```
+
+2. **Ubah batas limit AI di fungsi `_checkAILimit()` (Sekitar Baris 2961):**
+   Cari baris `if (usageCount >= 5) { // Limit Free 5 request/hari` dan ubah menjadi:
+   ```dart
+   if (usageCount >= 15) { // Limit Free 15 request/hari
+   ```
+
+3. **Perbarui teks promosi upgrade premium (Sekitar Baris 1821):**
+   Cari baris `_buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 5x per hari'),` dan ubah menjadi:
+   ```dart
+   _buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 15x per hari'),
+   ```
+
+4. **Tambahkan Garis Pemakaian (LinearProgressIndicator) di Bottom Sheet (Sekitar Baris 1404):**
+   Buka fungsi `_showAIAssistantSheet(BuildContext context)`, cari bagian kode yang menampilkan text limit harian:
+   ```dart
+                                  Text(
+                                    isPremium
+                                        ? 'Premium (Limit: $aiUsed/$aiLimit hari ini)'
+                                        : 'Limit Harian: $aiUsed/$aiLimit digunakan',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: isPremium
+                                          ? const Color(0xFF2ECC71)
+                                          : (aiUsed >= aiLimit
+                                              ? Colors.redAccent
+                                              : (isDarkMode ? Colors.white60 : Colors.black45)),
+                                    ),
+                                  ),
+   ```
+   Tambahkan baris berikut tepat di bawah widget `Text` tersebut:
+   ```dart
+                                  if (!isLoadingLimit) ...[
+                                    const SizedBox(height: 6),
+                                    SizedBox(
+                                      width: 140, // Lebar garis indikator pemakaian
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(2),
+                                        child: LinearProgressIndicator(
+                                          value: aiLimit > 0 ? (aiUsed / aiLimit).clamp(0.0, 1.0) : 0.0,
+                                          backgroundColor: isDarkMode ? Colors.white10 : Colors.grey.shade200,
+                                          valueColor: AlwaysStoppedAnimation<Color>(
+                                            isPremium 
+                                                ? const Color(0xFF2ECC71) 
+                                                : (aiUsed >= aiLimit ? Colors.redAccent : const Color(0xFF8E44AD))
+                                          ),
+                                          minHeight: 4,
+                                        ),
+                                      ),
+                                    ),
+                                  ]
+   ```
+
+---
+
+### Langkah 3: Edit Teks Halaman Profil di Flutter (`aplikasi_keuangan`)
+
+Buka file [profile.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/profile_account/profile.dart) dan lakukan perubahan berikut:
+
+1. **Perbarui teks promosi upgrade premium (Sekitar Baris 1049):**
+   Cari baris `_buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 5x per hari'),` dan ubah menjadi:
+   ```dart
+   _buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 15x per hari'),
+   ```
+
+---
+
+## 4. Fitur Reset AI Daily Limit Per Pengguna di Backend
+
+Berikut adalah penjelasan dan kode untuk menambahkan endpoint API khusus yang memungkinkan pengguna me-reset batas harian penggunaan AI secara mandiri di sisi backend.
+
+### Langkah 1: Tambahkan Route Baru di `routes/api.php`
+
+Buka file [api.php](file:///c:/laragon/www/backend-M-wallet/routes/api.php) dan tambahkan route POST baru:
+```php
+Route::post('/ai/reset-limit', [AiController::class, 'resetLimit']);
+```
+
+### Langkah 2: Tambahkan Method di `AiController.php`
+
+Buka file [AiController.php](file:///c:/laragon/www/backend-M-wallet/app/Http/Controllers/Api/AiController.php) dan tambahkan method `resetLimit` berikut:
+```php
+    /**
+     * Reset AI usage rate limit for the authenticated user.
+     */
+    public function resetLimit(Request $request): \Illuminate\Http\JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Unauthorized',
+            ], 401);
+        }
+
+        $today = now()->toDateString();
+
+        // 1. Hapus cache rate limit
+        $cacheKey = "ai_usage:{$user->id}:{$today}";
+        \Illuminate\Support\Facades\Cache::store('file')->forget($cacheKey);
+
+        // 2. Hapus log penggunaan AI hari ini
+        AiUsageLog::where('user_id', $user->id)
+            ->whereDate('created_at', $today)
+            ->delete();
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Batas kuota AI Anda berhasil di-reset.',
+        ]);
+    }
+```
+
+
+
 
 
 

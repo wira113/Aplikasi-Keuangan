@@ -1046,7 +1046,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ),
               const SizedBox(height: 24),
-              _buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 5x per hari'),
+              _buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 15x per hari'),
               const SizedBox(height: 12),
               _buildFeatureItem(Icons.document_scanner_outlined, 'Fitur eksklusif pindai Struk Otomatis'),
               const SizedBox(height: 12),

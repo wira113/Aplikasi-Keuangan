@@ -1094,7 +1094,7 @@ class _BerandaPageState extends State<BerandaPage> {
 
     // --- Rate Limit State & Helper ---
     final bool isPremium = _userRole == 'premium' || _userRole == 'admin';
-    int aiLimit = isPremium ? 50 : 5;
+    int aiLimit = isPremium ? 50 : 15;
     int aiUsed = 0;
     bool isLoadingLimit = true;
 
@@ -1402,6 +1402,25 @@ class _BerandaPageState extends State<BerandaPage> {
                                               : (isDarkMode ? Colors.white60 : Colors.black45)),
                                     ),
                                   ),
+                                  if (!isLoadingLimit) ...[
+                                    const SizedBox(height: 6),
+                                    SizedBox(
+                                      width: 140,
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(2),
+                                        child: LinearProgressIndicator(
+                                          value: aiLimit > 0 ? (aiUsed / aiLimit).clamp(0.0, 1.0) : 0.0,
+                                          backgroundColor: isDarkMode ? Colors.white10 : Colors.grey.shade200,
+                                          valueColor: AlwaysStoppedAnimation<Color>(
+                                            isPremium 
+                                                ? const Color(0xFF2ECC71) 
+                                                : (aiUsed >= aiLimit ? Colors.redAccent : const Color(0xFF8E44AD))
+                                          ),
+                                          minHeight: 4,
+                                        ),
+                                      ),
+                                    ),
+                                  ]
                               ],
                             ),
                           ],
@@ -1818,7 +1837,7 @@ class _BerandaPageState extends State<BerandaPage> {
               const SizedBox(height: 24),
               
               // List Fitur
-              _buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 5x per hari'),
+              _buildFeatureItem(Icons.chat_bubble_outline, 'Akses AI Assistant tanpa limit 15x per hari'),
               const SizedBox(height: 12),
               _buildFeatureItem(Icons.document_scanner_outlined, 'Fitur eksklusif pindai Struk Otomatis'),
               const SizedBox(height: 12),
@@ -2958,7 +2977,7 @@ class _BerandaPageState extends State<BerandaPage> {
         await prefs.setInt('ai_free_usage_count', 0);
       }
 
-      if (usageCount >= 5) { // Limit Free 5 request/hari
+      if (usageCount >= 15) { // Limit Free 15 request/hari
         return false;
       }
       return true;
