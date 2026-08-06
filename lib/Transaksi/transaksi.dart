@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart'; // Import isDarkModeNotifier
 import '../services/icon_helper.dart';
@@ -232,6 +234,11 @@ class TransaksiPageState extends State<TransaksiPage> {
                 imageFile: newItem.imagePath != null && !newItem.imagePath!.startsWith('http')
                     ? File(newItem.imagePath!)
                     : null,
+                // Receipt scan fields
+                merchantName: newItem.merchantName,
+                receiptJson: newItem.receiptJson,
+                receiptScanSource: newItem.receiptScanSource,
+                receiptConfidence: newItem.receiptConfidence,
               );
 
               final newId = response['data']?['id'] as int?;
@@ -254,6 +261,11 @@ class TransaksiPageState extends State<TransaksiPage> {
                       paymentMethod: newItem.paymentMethod,
                       date: newItem.date,
                       imagePath: newItem.imagePath,
+                      // Preserve receipt fields
+                      merchantName: newItem.merchantName,
+                      receiptJson: newItem.receiptJson,
+                      receiptScanSource: newItem.receiptScanSource,
+                      receiptConfidence: newItem.receiptConfidence,
                     );
                   }
                 });
@@ -1722,7 +1734,7 @@ class TransaksiPageState extends State<TransaksiPage> {
                               borderRadius: BorderRadius.circular(10),
                               color: isDarkMode
                                   ? Colors.black26
-                                  : Colors.grey.withOpacity(0.1),
+                                  : Colors.grey.withValues(alpha: 0.1),
                               border: Border.all(
                                 color: isDarkMode
                                     ? Colors.grey.shade800
@@ -2095,6 +2107,13 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   String? _existingImagePath;
   final ImagePicker _picker = ImagePicker();
 
+  // ─── Receipt scan state ──────────────────────────────────────────
+  bool _isScanning = false;
+  Map<String, dynamic>? _scannedReceiptData;
+  String? _receiptScanSource;
+  String? _receiptConfidence;
+  String? _merchantName;
+
   Future<void> _pickImage(ImageSource source) async {
     try {
       final XFile? pickedFile = await _picker.pickImage(
@@ -2109,6 +2128,150 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       }
     } catch (e) {
       debugPrint('Error picking image: $e');
+    }
+  }
+
+  /// Scan struk fisik dengan AI → auto-fill form
+  Future<void> _scanReceiptAndFill() async {
+    // 1. Tanya sumber: Kamera atau Galeri
+    final ImageSource? source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _ReceiptSourcePicker(),
+    );
+    if (source == null) return;
+
+    XFile? pickedFile;
+    try {
+      pickedFile = await _picker.pickImage(
+        source: source,
+        imageQuality: 90,
+        maxWidth: 1920,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Gagal membuka kamera/galeri')),
+        );
+      }
+      return;
+    }
+    if (pickedFile == null) return;
+
+    setState(() => _isScanning = true);
+
+    try {
+      // 2. Kompres ke WebP
+      final compressedBytes = await FlutterImageCompress.compressWithFile(
+        pickedFile.path,
+        format: CompressFormat.webp,
+        quality: 80,
+        minWidth: 800,
+      );
+      if (compressedBytes == null) throw Exception('Gagal kompres gambar');
+
+      // 3. Simpan file sementara
+      final tempDir = await getTemporaryDirectory();
+      final tempFile = File(
+        '${tempDir.path}/receipt_${DateTime.now().millisecondsSinceEpoch}.webp',
+      );
+      await tempFile.writeAsBytes(compressedBytes);
+
+      // 4. Encode base64 → kirim ke AI
+      final base64Str = base64Encode(compressedBytes);
+      final receiptData = await ApiService.scanReceipt(base64Str);
+
+      if (receiptData.isEmpty) {
+        throw Exception('AI gagal membaca struk');
+      }
+
+      final data = receiptData;
+
+      // 5. Auto-fill form
+      setState(() {
+        _scannedReceiptData = data;
+        _selectedImage = tempFile;
+        _existingImagePath = null;
+        _receiptScanSource = 'ai_scan';
+        _receiptConfidence =
+            data['math_validation_passed'] == true ? 'HIGH' : 'MEDIUM';
+        _merchantName = data['store_name']?.toString();
+
+        // Judul ← nama toko
+        if (_merchantName != null && _merchantName!.isNotEmpty) {
+          _titleController.text = _merchantName!;
+        }
+
+        // Nominal ← total_amount
+        final total = data['total_amount'];
+        if (total != null) {
+          final totalVal = total is num
+              ? total.toDouble()
+              : double.tryParse(total.toString()) ?? 0.0;
+          if (totalVal > 0) {
+            _amountController.text = totalVal.toStringAsFixed(0);
+          }
+        }
+
+        // Kategori default → Belanja
+        _isExpense = true;
+        _selectedIcon = Icons.shopping_bag;
+        _selectedIconColor = const Color(0xFF9B59B6);
+
+        // Deskripsi ← item-item
+        final items = data['items'] as List<dynamic>? ?? [];
+        if (items.isNotEmpty && _descriptionController.text.isEmpty) {
+          final itemNames = items
+              .take(3)
+              .map((i) =>
+                  (i as Map<String, dynamic>)['item_name']?.toString() ?? '')
+              .where((n) => n.isNotEmpty)
+              .join(', ');
+          if (itemNames.isNotEmpty) {
+            _descriptionController.text = itemNames +
+                (items.length > 3
+                    ? ', +${items.length - 3} item lainnya'
+                    : '');
+          }
+        }
+
+        // Metode bayar
+        final paymentRaw = data['payment_method']?.toString() ?? '';
+        if (paymentRaw.isNotEmpty) {
+          final match = _paymentMethods.firstWhere(
+            (m) => paymentRaw.toLowerCase().contains(m.toLowerCase()),
+            orElse: () => 'Cash',
+          );
+          _selectedPaymentMethod = match;
+        }
+      });
+
+      if (mounted) {
+        final itemCount =
+            (_scannedReceiptData?['items'] as List?)?.length ?? 0;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '✅ Struk terbaca! ${_merchantName ?? "Toko"} · $itemCount item',
+            ),
+            backgroundColor: const Color(0xFF10B981),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '❌ Gagal scan: ${e.toString().replaceAll("Exception: ", "")}',
+            ),
+            backgroundColor: const Color(0xFFEF4444),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isScanning = false);
     }
   }
 
@@ -2770,6 +2933,121 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
               ),
               const SizedBox(height: 24),
 
+              // ── TOMBOL SCAN STRUK AI ─────────────────────────────────
+              GestureDetector(
+                onTap: _isScanning ? null : _scanReceiptAndFill,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                  decoration: BoxDecoration(
+                    gradient: _isScanning
+                        ? null
+                        : const LinearGradient(
+                            colors: [Color(0xFF7C3AED), Color(0xFF5B21B6)],
+                          ),
+                    color: _isScanning
+                        ? const Color(0xFF334155)
+                        : null,
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: _isScanning
+                        ? []
+                        : [
+                            BoxShadow(
+                              color: const Color(0xFF7C3AED).withAlpha(80),
+                              blurRadius: 14,
+                              offset: const Offset(0, 5),
+                            ),
+                          ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (_isScanning)
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.document_scanner_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                      const SizedBox(width: 10),
+                      Text(
+                        _isScanning
+                            ? 'AI sedang membaca struk...'
+                            : '🧾 Scan Struk dengan AI',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // Badge hasil scan
+              if (_scannedReceiptData != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withAlpha(20),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF10B981).withAlpha(80),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        color: Color(0xFF10B981),
+                        size: 16,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '✅ ${_merchantName ?? "Toko"} · '
+                          '${(_scannedReceiptData!["items"] as List?)?.length ?? 0} item · '
+                          '${_receiptConfidence ?? "HIGH"}',
+                          style: const TextStyle(
+                            color: Color(0xFF10B981),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () => setState(() {
+                          _scannedReceiptData = null;
+                          _receiptScanSource = null;
+                          _receiptConfidence = null;
+                          _merchantName = null;
+                          _selectedImage = null;
+                        }),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          color: Color(0xFF10B981),
+                          size: 16,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+
               // Tombol Simpan
               SizedBox(
                 width: double.infinity,
@@ -2814,6 +3092,13 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                             widget.initialItem?.date ??
                             '${now.day} ${_getMonthName(now.month)} ${now.year}',
                         imagePath: _selectedImage?.path ?? _existingImagePath,
+                        // Receipt scan fields
+                        merchantName: _merchantName,
+                        receiptJson: _scannedReceiptData != null
+                            ? jsonEncode(_scannedReceiptData)
+                            : null,
+                        receiptScanSource: _receiptScanSource,
+                        receiptConfidence: _receiptConfidence,
                       );
 
                       widget.onSave(newItem);
@@ -2840,6 +3125,114 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════
+// WIDGET: Pemilih Sumber Foto Struk (Kamera / Galeri)
+// ══════════════════════════════════════════════════════════════════
+
+class _ReceiptSourcePicker extends StatelessWidget {
+  const _ReceiptSourcePicker();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFF334155)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 4,
+            margin: const EdgeInsets.only(bottom: 20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF334155),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const Text(
+            'Scan Struk dari mana?',
+            style: TextStyle(
+              color: Color(0xFFF1F5F9),
+              fontWeight: FontWeight.w700,
+              fontSize: 16,
+            ),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: _SourceButton(
+                  icon: Icons.camera_alt_rounded,
+                  label: 'Kamera',
+                  color: const Color(0xFF7C3AED),
+                  onTap: () => Navigator.pop(context, ImageSource.camera),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _SourceButton(
+                  icon: Icons.photo_library_rounded,
+                  label: 'Galeri',
+                  color: const Color(0xFF0EA5E9),
+                  onTap: () => Navigator.pop(context, ImageSource.gallery),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SourceButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _SourceButton({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        decoration: BoxDecoration(
+          color: color.withAlpha(30),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withAlpha(80)),
+        ),
+        child: Column(
+          children: [
+            Icon(icon, color: color, size: 32),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
+            ),
+          ],
         ),
       ),
     );

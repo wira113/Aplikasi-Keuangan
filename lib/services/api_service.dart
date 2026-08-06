@@ -47,7 +47,9 @@ class ApiService {
     try {
       await _secureStorage.write(key: 'auth_token', value: token);
     } catch (e) {
-      debugPrint('Error writing secure token: $e. Resetting secure storage and retrying.');
+      debugPrint(
+        'Error writing secure token: $e. Resetting secure storage and retrying.',
+      );
       try {
         await _secureStorage.deleteAll();
         await _secureStorage.write(key: 'auth_token', value: token);
@@ -67,7 +69,10 @@ class ApiService {
     }
   }
 
-  static Future<Map<String, String>> _signedHeaders({String? body, String? token}) async {
+  static Future<Map<String, String>> _signedHeaders({
+    String? body,
+    String? token,
+  }) async {
     final Map<String, String> headers = {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
@@ -103,25 +108,31 @@ class ApiService {
   static Exception _handleError(dynamic e) {
     debugPrint('[ApiService] Detail Error: $e');
     final String message = e.toString().replaceAll('Exception: ', '');
-    
-    if (e is SocketException || 
-        message.contains('SocketException') || 
-        message.contains('Network is unreachable') || 
+
+    if (e is SocketException ||
+        message.contains('SocketException') ||
+        message.contains('Network is unreachable') ||
         message.contains('Connection refused') ||
         message.contains('Failed host lookup')) {
-      return const HttpException('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
-    } else if (e is TimeoutException || 
-               message.contains('TimeoutException') || 
-               message.contains('future not completed')) {
+      return const HttpException(
+        'Tidak dapat terhubung ke server. Periksa koneksi internet Anda.',
+      );
+    } else if (e is TimeoutException ||
+        message.contains('TimeoutException') ||
+        message.contains('future not completed')) {
       return const HttpException('Koneksi timeout. Server lambat merespons.');
     }
-    
+
     return Exception(message);
   }
 
   // --- REGISTRASI AKUN BARU ---
   static Future<Map<String, dynamic>> register(
-      String name, String email, String password, String passwordConfirmation) async {
+    String name,
+    String email,
+    String password,
+    String passwordConfirmation,
+  ) async {
     try {
       final String requestBody = jsonEncode({
         'name': name,
@@ -130,11 +141,13 @@ class ApiService {
         'password_confirmation': passwordConfirmation,
       });
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/register'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/register'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body);
 
@@ -158,18 +171,23 @@ class ApiService {
   }
 
   // --- LOGIN USER ---
-  static Future<Map<String, dynamic>> login(String email, String password) async {
+  static Future<Map<String, dynamic>> login(
+    String email,
+    String password,
+  ) async {
     try {
       final String requestBody = jsonEncode({
         'email': email,
         'password': password,
       });
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/login'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/login'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body);
 
@@ -181,7 +199,10 @@ class ApiService {
 
         // Status login & timestamp tetap di SharedPreferences (bukan data sensitif)
         await prefs.setBool('isLoggedIn', true);
-        await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
+        await prefs.setInt(
+          'last_active_time',
+          DateTime.now().millisecondsSinceEpoch,
+        );
 
         // Simpan data user profile (non-sensitif)
         final user = data['user'];
@@ -190,7 +211,10 @@ class ApiService {
           await prefs.setString('user_name', user['name'] ?? '');
           await prefs.setString('user_email', user['email'] ?? '');
           await prefs.setString('user_role', user['role'] ?? 'user');
-          await prefs.setDouble('budget_limit', double.tryParse(user['budget_limit']?.toString() ?? '0.0') ?? 0.0);
+          await prefs.setDouble(
+            'budget_limit',
+            double.tryParse(user['budget_limit']?.toString() ?? '0.0') ?? 0.0,
+          );
         }
 
         return data;
@@ -239,14 +263,13 @@ class ApiService {
 
       // 2. Kirim request ke backend di background secara non-blocking (fire-and-forget)
       if (token != null && token.isNotEmpty) {
-        http.post(
-          Uri.parse('$baseUrl/logout'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-        ).timeout(const Duration(seconds: 5)).catchError((_) => http.Response('', 500));
+        http
+            .post(
+              Uri.parse('$baseUrl/logout'),
+              headers: await _signedHeaders(token: token),
+            )
+            .timeout(const Duration(seconds: 5))
+            .catchError((_) => http.Response('', 500));
       }
     } catch (_) {
       // Abaikan jika ada error
@@ -270,13 +293,12 @@ class ApiService {
     if (token == null || token.isEmpty) return false;
 
     try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/profile'),
-        headers: {
-          'Accept': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/profile'),
+            headers: await _signedHeaders(token: token),
+          )
+          .timeout(const Duration(seconds: 5));
 
       // 200 = akun valid, lanjutkan auto-login
       // 401/403 = token tidak valid / akun dihapus → logout paksa
@@ -298,10 +320,14 @@ class ApiService {
 
       // [STEP 1] Kirim request DELETE ke backend DULU
       // Harus berhasil sebelum data lokal dibersihkan
-      final response = await http.delete(
-        Uri.parse('$baseUrl/account'),
-        headers: await _signedHeaders(token: token), // Pakai HMAC signed headers
-      ).timeout(const Duration(seconds: 8));
+      final response = await http
+          .delete(
+            Uri.parse('$baseUrl/account'),
+            headers: await _signedHeaders(
+              token: token,
+            ), // Pakai HMAC signed headers
+          )
+          .timeout(const Duration(seconds: 8));
 
       if (response.statusCode != 200) {
         final data = jsonDecode(response.body);
@@ -323,11 +349,13 @@ class ApiService {
     try {
       final String requestBody = jsonEncode({'email': email});
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/forgot-password'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/forgot-password'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -352,7 +380,11 @@ class ApiService {
 
   // --- VERIFY OTP & RESET PASSWORD ---
   static Future<Map<String, dynamic>> resetPassword(
-      String email, String otp, String password, String passwordConfirmation) async {
+    String email,
+    String otp,
+    String password,
+    String passwordConfirmation,
+  ) async {
     try {
       final String requestBody = jsonEncode({
         'email': email,
@@ -361,11 +393,13 @@ class ApiService {
         'password_confirmation': passwordConfirmation,
       });
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/reset-password'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/reset-password'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -391,10 +425,12 @@ class ApiService {
   // --- GET OTP LOGS FOR ADMIN ---
   static Future<List<dynamic>> getOtpLogs() async {
     try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/admin/otp-logs'),
-        headers: await _signedHeaders(),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/admin/otp-logs'),
+            headers: await _signedHeaders(),
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -438,13 +474,17 @@ class ApiService {
 
       final String requestBody = jsonEncode(bodyPayload);
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/login-google'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 8));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/login-google'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 8));
 
-      final Map<String, dynamic> data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      final Map<String, dynamic> data = Map<String, dynamic>.from(
+        jsonDecode(response.body) as Map,
+      );
 
       if (response.statusCode == 200) {
         // Jika backend meminta pembuatan password, langsung kembalikan data tanpa menyimpan sesi login
@@ -454,7 +494,9 @@ class ApiService {
         await _saveLoginSession(data);
         return data;
       } else {
-        throw Exception(data['message'] ?? 'Gagal memverifikasi akun Google dengan Server.');
+        throw Exception(
+          data['message'] ?? 'Gagal memverifikasi akun Google dengan Server.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -462,18 +504,23 @@ class ApiService {
   }
 
   // --- LOGIN SOSIAL VIA FACEBOOK ---
-  static Future<Map<String, dynamic>> loginFacebookBackend(String fbAccessToken, {String mode = 'login'}) async {
+  static Future<Map<String, dynamic>> loginFacebookBackend(
+    String fbAccessToken, {
+    String mode = 'login',
+  }) async {
     try {
       final String requestBody = jsonEncode({
         'access_token': fbAccessToken,
         'mode': mode,
       });
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/login-facebook'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/login-facebook'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -481,7 +528,9 @@ class ApiService {
         await _saveLoginSession(data);
         return data;
       } else {
-        throw Exception(data['message'] ?? 'Gagal memverifikasi akun Facebook dengan Server.');
+        throw Exception(
+          data['message'] ?? 'Gagal memverifikasi akun Facebook dengan Server.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -503,7 +552,10 @@ class ApiService {
 
     // Simpan data state login
     await prefs.setBool('isLoggedIn', true);
-    await prefs.setInt('last_active_time', DateTime.now().millisecondsSinceEpoch);
+    await prefs.setInt(
+      'last_active_time',
+      DateTime.now().millisecondsSinceEpoch,
+    );
 
     // Simpan data user profile
     final user = data['user'];
@@ -512,17 +564,22 @@ class ApiService {
       await prefs.setString('user_name', user['name'] ?? '');
       await prefs.setString('user_email', user['email'] ?? '');
       await prefs.setString('user_role', user['role'] ?? 'user');
-      await prefs.setDouble('budget_limit', double.tryParse(user['budget_limit']?.toString() ?? '0.0') ?? 0.0);
+      await prefs.setDouble(
+        'budget_limit',
+        double.tryParse(user['budget_limit']?.toString() ?? '0.0') ?? 0.0,
+      );
     }
   }
 
   // --- AMBIL TRANSAKSI DARI DATABASE LARAVEL ---
   static Future<List<dynamic>> fetchTransactions() async {
     try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/transactions'),
-        headers: await _signedHeaders(),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/transactions'),
+            headers: await _signedHeaders(),
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -530,7 +587,9 @@ class ApiService {
         // Laravel paginate mengembalikan list di dalam key 'data'
         return data['data'] ?? [];
       } else {
-        throw Exception(data['message'] ?? 'Gagal mengambil transaksi dari database.');
+        throw Exception(
+          data['message'] ?? 'Gagal mengambil transaksi dari database.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -540,17 +599,18 @@ class ApiService {
   // --- AMBIL BLOG DARI DATABASE LARAVEL ---
   static Future<List<dynamic>> fetchBlogs() async {
     try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/blogs'),
-        headers: await _signedHeaders(),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(Uri.parse('$baseUrl/blogs'), headers: await _signedHeaders())
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200) {
         return data['data'] ?? [];
       } else {
-        throw Exception(data['message'] ?? 'Gagal mengambil blog dari database.');
+        throw Exception(
+          data['message'] ?? 'Gagal mengambil blog dari database.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -558,12 +618,18 @@ class ApiService {
   }
 
   // --- AMBIL DETAIL BLOG DARI DATABASE LARAVEL DENGAN SIGNATURE HMAC ---
-  static Future<Map<String, dynamic>> fetchBlogDetail(String encryptedSlug) async {
+  static Future<Map<String, dynamic>> fetchBlogDetail(
+    String encryptedSlug,
+  ) async {
     try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/blogs/detail?slug=${Uri.encodeComponent(encryptedSlug)}'),
-        headers: await _signedHeaders(),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(
+            Uri.parse(
+              '$baseUrl/blogs/detail?slug=${Uri.encodeComponent(encryptedSlug)}',
+            ),
+            headers: await _signedHeaders(),
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -586,14 +652,18 @@ class ApiService {
         return false;
       }
       final String requestBody = jsonEncode({'fcm_token': fcmToken});
-      final response = await http.post(
-        Uri.parse('$baseUrl/profile/fcm-token'),
-        headers: await _signedHeaders(body: requestBody, token: token),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/profile/fcm-token'),
+            headers: await _signedHeaders(body: requestBody, token: token),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 5));
 
       if (response.statusCode != 200) {
-        debugPrint("FCM Sync HTTP Error ${response.statusCode}: ${response.body}");
+        debugPrint(
+          "FCM Sync HTTP Error ${response.statusCode}: ${response.body}",
+        );
       }
       return response.statusCode == 200;
     } catch (e) {
@@ -622,34 +692,38 @@ class ApiService {
         final request = http.MultipartRequest('POST', uri);
 
         final token = await _getSecureToken();
-        if (token != null) {
-          request.headers['Authorization'] = 'Bearer $token';
-        }
-        request.headers['Accept'] = 'application/json';
-        request.headers['ngrok-skip-browser-warning'] = '69420';
+        final signedHeaders = await _signedHeaders(token: token);
+        request.headers.addAll(signedHeaders);
 
         request.fields['type'] = type;
         request.fields['amount'] = amount.toString();
         request.fields['category'] = category;
         request.fields['description'] = description ?? '';
         request.fields['date'] = date;
-        if (merchantName != null) request.fields['merchant_name'] = merchantName;
+        if (merchantName != null)
+          request.fields['merchant_name'] = merchantName;
         if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
-        if (receiptScanSource != null) request.fields['receipt_scan_source'] = receiptScanSource;
-        if (receiptConfidence != null) request.fields['receipt_confidence'] = receiptConfidence;
+        if (receiptScanSource != null)
+          request.fields['receipt_scan_source'] = receiptScanSource;
+        if (receiptConfidence != null)
+          request.fields['receipt_confidence'] = receiptConfidence;
 
         request.files.add(
           await http.MultipartFile.fromPath('receipt_image', imageFile.path),
         );
 
-        final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+        final streamedResponse = await request.send().timeout(
+          const Duration(seconds: 30),
+        );
         final response = await http.Response.fromStream(streamedResponse);
         final data = jsonDecode(response.body);
 
         if (response.statusCode == 201 || response.statusCode == 200) {
           return data;
         } else {
-          throw Exception(data['message'] ?? 'Gagal menyimpan transaksi beserta foto.');
+          throw Exception(
+            data['message'] ?? 'Gagal menyimpan transaksi beserta foto.',
+          );
         }
       }
 
@@ -658,22 +732,28 @@ class ApiService {
         final uri = Uri.parse('$baseUrl/transactions');
         final request = http.MultipartRequest('POST', uri);
         final token = await _getSecureToken();
-        if (token != null) request.headers['Authorization'] = 'Bearer $token';
-        request.headers['Accept'] = 'application/json';
-        request.headers['ngrok-skip-browser-warning'] = '69420';
+        final signedHeaders = await _signedHeaders(token: token);
+        request.headers.addAll(signedHeaders);
+
         request.fields['type'] = type;
         request.fields['amount'] = amount.toString();
         request.fields['category'] = category;
         request.fields['description'] = description ?? '';
         request.fields['date'] = date;
-        if (merchantName != null) request.fields['merchant_name'] = merchantName;
+        if (merchantName != null)
+          request.fields['merchant_name'] = merchantName;
         if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
-        if (receiptScanSource != null) request.fields['receipt_scan_source'] = receiptScanSource;
-        if (receiptConfidence != null) request.fields['receipt_confidence'] = receiptConfidence;
-        final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+        if (receiptScanSource != null)
+          request.fields['receipt_scan_source'] = receiptScanSource;
+        if (receiptConfidence != null)
+          request.fields['receipt_confidence'] = receiptConfidence;
+        final streamedResponse = await request.send().timeout(
+          const Duration(seconds: 30),
+        );
         final response = await http.Response.fromStream(streamedResponse);
         final data = jsonDecode(response.body);
-        if (response.statusCode == 201 || response.statusCode == 200) return data;
+        if (response.statusCode == 201 || response.statusCode == 200)
+          return data;
         throw Exception(data['message'] ?? 'Gagal menyimpan transaksi.');
       }
 
@@ -685,11 +765,13 @@ class ApiService {
         'date': date,
       });
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/transactions'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/transactions'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
@@ -716,9 +798,12 @@ class ApiService {
           final String type = item['type'] ?? 'expense';
           final bool isExpense = type == 'expense';
           final String dbCategory = item['category'] ?? 'Lain-lain';
-          final String description = item['description'] ?? 'Tidak ada deskripsi';
-          final String dateStr = item['date'] ?? DateTime.now().toIso8601String();
-          final DateTime parsedDate = DateTime.tryParse(dateStr) ?? DateTime.now();
+          final String description =
+              item['description'] ?? 'Tidak ada deskripsi';
+          final String dateStr =
+              item['date'] ?? DateTime.now().toIso8601String();
+          final DateTime parsedDate =
+              DateTime.tryParse(dateStr) ?? DateTime.now();
 
           // Pisahkan category label dan title yang disimpan dengan separator "|"
           String categoryLabel = dbCategory;
@@ -735,22 +820,35 @@ class ApiService {
           final catLower = categoryLabel.toLowerCase();
 
           if (isExpense) {
-            if (catLower.contains('makan') || catLower.contains('nasi') || catLower.contains('restoran') || catLower.contains('food')) {
+            if (catLower.contains('makan') ||
+                catLower.contains('nasi') ||
+                catLower.contains('restoran') ||
+                catLower.contains('food')) {
               iconData = Icons.restaurant;
               iconColor = const Color(0xFFE74C3C);
-            } else if (catLower.contains('listrik') || catLower.contains('token') || catLower.contains('bolt')) {
+            } else if (catLower.contains('listrik') ||
+                catLower.contains('token') ||
+                catLower.contains('bolt')) {
               iconData = Icons.bolt;
               iconColor = const Color(0xFFF1C40F);
             } else if (catLower.contains('air') || catLower.contains('water')) {
               iconData = Icons.water_drop;
               iconColor = const Color(0xFF3498DB);
-            } else if (catLower.contains('belanja') || catLower.contains('shopping') || catLower.contains('baju')) {
+            } else if (catLower.contains('belanja') ||
+                catLower.contains('shopping') ||
+                catLower.contains('baju')) {
               iconData = Icons.shopping_bag;
               iconColor = const Color(0xFF9B59B6);
-            } else if (catLower.contains('mobil') || catLower.contains('motor') || catLower.contains('bensin') || catLower.contains('transport')) {
+            } else if (catLower.contains('mobil') ||
+                catLower.contains('motor') ||
+                catLower.contains('bensin') ||
+                catLower.contains('transport')) {
               iconData = Icons.directions_car;
               iconColor = const Color(0xFF3498DB);
-            } else if (catLower.contains('hp') || catLower.contains('handphone') || catLower.contains('phone') || catLower.contains('pulsa')) {
+            } else if (catLower.contains('hp') ||
+                catLower.contains('handphone') ||
+                catLower.contains('phone') ||
+                catLower.contains('pulsa')) {
               iconData = Icons.phone_android;
               iconColor = const Color(0xFF1ABC9C);
             } else {
@@ -763,15 +861,30 @@ class ApiService {
           }
 
           // Format nominal rupiah
-          final formattedAmount = '${isExpense ? "-" : "+"}Rp ${amount.toStringAsFixed(0).replaceAllMapped(RegExp(r"(\d{1,3})(?=(\d{3})+(?!\d))"), (Match m) => "${m[1]}.")}';
+          final formattedAmount =
+              '${isExpense ? "-" : "+"}Rp ${amount.toStringAsFixed(0).replaceAllMapped(RegExp(r"(\d{1,3})(?=(\d{3})+(?!\d))"), (Match m) => "${m[1]}.")}';
 
           // Format jam & tanggal
           final hour = parsedDate.hour.toString().padLeft(2, '0');
           final minute = parsedDate.minute.toString().padLeft(2, '0');
           final timeStr = '$hour.$minute';
 
-          const names = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-          final formattedDate = '${parsedDate.day} ${names[parsedDate.month - 1]} ${parsedDate.year}';
+          const names = [
+            'Januari',
+            'Februari',
+            'Maret',
+            'April',
+            'Mei',
+            'Juni',
+            'Juli',
+            'Agustus',
+            'September',
+            'Oktober',
+            'November',
+            'Desember',
+          ];
+          final formattedDate =
+              '${parsedDate.day} ${names[parsedDate.month - 1]} ${parsedDate.year}';
 
           // Tentukan grup tanggal
           final now = DateTime.now();
@@ -779,14 +892,16 @@ class ApiService {
           if (parsedDate.year == now.year && parsedDate.month == now.month) {
             if (parsedDate.day == now.day) {
               dateGroup = 'Hari Ini';
-            } else if (parsedDate.day == now.subtract(const Duration(days: 1)).day) {
+            } else if (parsedDate.day ==
+                now.subtract(const Duration(days: 1)).day) {
               dateGroup = 'Kemarin';
             }
           }
 
           // Ambil paymentMethod jika tersimpan atau fallback ke Transfer/Cash berdasarkan deskripsi
           String paymentMethod = item['payment_method'] ?? 'Transfer';
-          if (description.toLowerCase().contains('cash') || description.toLowerCase().contains('tunai')) {
+          if (description.toLowerCase().contains('cash') ||
+              description.toLowerCase().contains('tunai')) {
             paymentMethod = 'Cash';
           }
 
@@ -805,10 +920,13 @@ class ApiService {
             'description': description,
             'paymentMethod': paymentMethod,
             'date': formattedDate,
+            'imagePath': item['receipt_image_url'],
             // Receipt fields dari AI scan
             'merchantName': item['merchant_name'],
             'receiptImageUrl': item['receipt_image_url'],
-            'receiptJson': item['receipt_json'] != null ? jsonEncode(item['receipt_json']) : null,
+            'receiptJson': item['receipt_json'] != null
+                ? jsonEncode(item['receipt_json'])
+                : null,
             'receiptScanSource': item['receipt_scan_source'],
             'receiptConfidence': item['receipt_confidence'],
           };
@@ -838,18 +956,22 @@ class ApiService {
         'description': description,
       });
 
-      final response = await http.put(
-        Uri.parse('$baseUrl/transactions/$id'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .put(
+            Uri.parse('$baseUrl/transactions/$id'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 5));
 
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200) {
         return data;
       } else {
-        throw Exception(data['message'] ?? 'Gagal memperbarui transaksi di database.');
+        throw Exception(
+          data['message'] ?? 'Gagal memperbarui transaksi di database.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -859,14 +981,18 @@ class ApiService {
   // --- DELETE TRANSACTION FROM BACKEND ---
   static Future<void> deleteTransaction(int id) async {
     try {
-      final response = await http.delete(
-        Uri.parse('$baseUrl/transactions/$id'),
-        headers: await _signedHeaders(),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .delete(
+            Uri.parse('$baseUrl/transactions/$id'),
+            headers: await _signedHeaders(),
+          )
+          .timeout(const Duration(seconds: 5));
 
       if (response.statusCode != 200) {
         final data = jsonDecode(response.body);
-        throw Exception(data['message'] ?? 'Gagal menghapus transaksi dari database.');
+        throw Exception(
+          data['message'] ?? 'Gagal menghapus transaksi dari database.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -874,14 +1000,17 @@ class ApiService {
   }
 
   // --- CHAT WITH AI ---
-  static Future<String> chatWithAI(String message, List<Map<String, dynamic>> history, {String? imageBase64}) async {
+  static Future<String> chatWithAI(
+    String message,
+    List<Map<String, dynamic>> history, {
+    String? imageBase64,
+  }) async {
     try {
       final Map<String, dynamic> bodyMap = {
         'message': message,
-        'history': history.map((msg) => {
-          'sender': msg['sender'],
-          'text': msg['text'],
-        }).toList(),
+        'history': history
+            .map((msg) => {'sender': msg['sender'], 'text': msg['text']})
+            .toList(),
       };
 
       if (imageBase64 != null) {
@@ -890,11 +1019,13 @@ class ApiService {
 
       final String requestBody = jsonEncode(bodyMap);
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/ai/chat'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 60));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/ai/chat'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 60));
 
       final data = jsonDecode(response.body);
 
@@ -909,11 +1040,12 @@ class ApiService {
   }
 
   // --- PARSE TRANSACTION WITH AI ---
-  static Future<Map<String, dynamic>?> parseTransactionWithAI(String text, {String? imageBase64}) async {
+  static Future<Map<String, dynamic>?> parseTransactionWithAI(
+    String text, {
+    String? imageBase64,
+  }) async {
     try {
-      final Map<String, dynamic> bodyMap = {
-        'text': text,
-      };
+      final Map<String, dynamic> bodyMap = {'text': text};
 
       if (imageBase64 != null) {
         bodyMap['image_base64'] = imageBase64;
@@ -921,18 +1053,22 @@ class ApiService {
 
       final String requestBody = jsonEncode(bodyMap);
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/ai/parse'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 60));
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/ai/parse'),
+            headers: await _signedHeaders(body: requestBody),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 60));
 
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200 && data['data'] != null) {
         return Map<String, dynamic>.from(data['data'] as Map);
       } else {
-        throw Exception(data['message'] ?? 'Gagal menganalisis kalimat transaksi.');
+        throw Exception(
+          data['message'] ?? 'Gagal menganalisis kalimat transaksi.',
+        );
       }
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
@@ -940,28 +1076,41 @@ class ApiService {
   }
 
   // --- SCAN RECEIPT WITH AI ---
-  static Future<Map<String, dynamic>> scanReceipt(String imageBase64) async {
-    try {
-      final String requestBody = jsonEncode({
-        'image_base64': imageBase64,
-      });
+  static Future<Map<String, dynamic>> scanReceipt(
+    String imageBase64, {
+    int retries = 2,
+  }) async {
+    Exception? lastError;
+    for (int attempt = 0; attempt <= retries; attempt++) {
+      try {
+        final String requestBody = jsonEncode({'image_base64': imageBase64});
 
-      final response = await http.post(
-        Uri.parse('$baseUrl/ai/scan-receipt'),
-        headers: await _signedHeaders(body: requestBody),
-        body: requestBody,
-      ).timeout(const Duration(seconds: 90));
+        final response = await http
+            .post(
+              Uri.parse('$baseUrl/ai/scan-receipt'),
+              headers: await _signedHeaders(body: requestBody),
+              body: requestBody,
+            )
+            .timeout(const Duration(seconds: 90));
 
-      final data = jsonDecode(response.body);
+        final data = jsonDecode(response.body);
 
-      if (response.statusCode == 200 && data['data'] != null) {
-        return Map<String, dynamic>.from(data['data'] as Map);
-      } else {
-        throw Exception(data['message'] ?? 'Gagal menganalisis struk. Coba lagi.');
+        if (response.statusCode == 200 && data['data'] != null) {
+          return Map<String, dynamic>.from(data['data'] as Map);
+        } else {
+          lastError = Exception(
+            data['message'] ?? 'Gagal menganalisis struk. Coba lagi.',
+          );
+          if (response.statusCode < 500) break; // 4xx tidak perlu retry
+        }
+      } on Exception catch (e) {
+        lastError = Exception(e.toString().replaceAll('Exception: ', ''));
+        if (attempt < retries) {
+          await Future.delayed(Duration(seconds: 2 * (attempt + 1)));
+        }
       }
-    } on Exception catch (e) {
-      throw Exception(e.toString().replaceAll('Exception: ', ''));
     }
+    throw lastError!;
   }
 
   // ─── AI CHAT HISTORY API (PERMANEN DATABASE BACKEND) ───
@@ -970,13 +1119,12 @@ class ApiService {
     try {
       final token = await _getSecureToken();
       if (token == null) return [];
-      final response = await http.get(
-        Uri.parse('$baseUrl/ai/chat-histories'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/ai/chat-histories'),
+            headers: await _signedHeaders(token: token),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -990,23 +1138,28 @@ class ApiService {
     return [];
   }
 
-  static Future<bool> saveAiChatHistory(String sessionId, String title, List<dynamic> messages) async {
+  static Future<bool> saveAiChatHistory(
+    String sessionId,
+    String title,
+    List<dynamic> messages,
+  ) async {
     try {
       final token = await _getSecureToken();
       if (token == null) return false;
-      final response = await http.post(
-        Uri.parse('$baseUrl/ai/chat-histories/save'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: jsonEncode({
-          'session_id': sessionId,
-          'title': title,
-          'messages': messages,
-        }),
-      ).timeout(const Duration(seconds: 15));
+
+      final String requestBody = jsonEncode({
+        'session_id': sessionId,
+        'title': title,
+        'messages': messages,
+      });
+
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/ai/chat-histories/save'),
+            headers: await _signedHeaders(body: requestBody, token: token),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 15));
 
       return response.statusCode == 200;
     } catch (e) {
@@ -1019,13 +1172,12 @@ class ApiService {
     try {
       final token = await _getSecureToken();
       if (token == null) return false;
-      final response = await http.delete(
-        Uri.parse('$baseUrl/ai/chat-histories/$sessionId'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Accept': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 15));
+      final response = await http
+          .delete(
+            Uri.parse('$baseUrl/ai/chat-histories/$sessionId'),
+            headers: await _signedHeaders(token: token),
+          )
+          .timeout(const Duration(seconds: 15));
 
       return response.statusCode == 200;
     } catch (e) {
@@ -1038,22 +1190,68 @@ class ApiService {
     try {
       final token = await _getSecureToken();
       if (token == null) return false;
-      final response = await http.post(
-        Uri.parse('$baseUrl/profile/role'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: jsonEncode({
-          'role': role,
-        }),
-      ).timeout(const Duration(seconds: 15));
+
+      final String requestBody = jsonEncode({'role': role});
+
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/profile/role'),
+            headers: await _signedHeaders(body: requestBody, token: token),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 15));
 
       return response.statusCode == 200;
     } catch (e) {
       debugPrint("Gagal memperbarui role akun ke server: $e");
       return false;
     }
+  }
+
+  // --- AI Quota Management ---
+  static Future<int> getAIQuota() async {
+    final token = await _getSecureToken();
+    if (token == null) return 100;
+
+    try {
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/user/ai-quota'),
+            headers: await _signedHeaders(token: token),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        return data['percentage'] ?? 100;
+      }
+    } catch (e) {
+      debugPrint("Gagal mengambil kuota AI dari server: $e");
+    }
+    return 100;
+  }
+
+  static Future<int> decreaseAIQuota(int cost) async {
+    final token = await _getSecureToken();
+    if (token == null) return 100;
+
+    try {
+      final String requestBody = jsonEncode({'cost': cost});
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/user/ai-quota/decrease'),
+            headers: await _signedHeaders(body: requestBody, token: token),
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        return data['percentage'] ?? 100;
+      }
+    } catch (e) {
+      debugPrint("Gagal memotong kuota AI ke server: $e");
+    }
+    return 100;
   }
 }

@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:aplikasi_keuangan/Transaksi/transaksi.dart';
+import '../Transaksi/transaksi.dart';
 import 'package:image_picker/image_picker.dart';
 import '../profile_account/profile.dart'; // Import path baru
 import '../main.dart'; // Import isDarkModeNotifier
@@ -13,6 +13,7 @@ import '../services/notification_service.dart'; // Tambahkan ini
 import '../profile_account/notifikasi_page.dart'; // Tambahkan ini
 import '../responsive_helper.dart';
 import 'package:url_launcher/url_launcher.dart'; // Tambahkan ini
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 
 
 class BerandaPage extends StatefulWidget {
@@ -144,13 +145,15 @@ class _BerandaPageState extends State<BerandaPage> {
   List<Map<String, dynamic>> _allTransactions = [];
 
   // ─── STATE FINANCIAL ASSISTANT & TABUNGAN ───
-  int _assistantState = 0; // 0: Normal, 1: Awaiting Allocation, 2: Awaiting Confirmation, 3: Awaiting Create Target
+  int _assistantState = 0; // 0: Normal, 1: Awaiting Allocation, 2: Awaiting Confirmation, 3: Awaiting Create Target, 4: Confirm Income/Expense for Image Only
   double _pendingIncomeAmount = 0.0;
   String _pendingIncomeTitle = '';
   List<ParsedAllocation> _pendingAllocations = [];
   String _pendingNewTargetName = '';
   double _pendingNewTargetAmount = 0.0;
   String? _pendingTransactionImagePath;
+  String? _pendingTransactionDescription;
+  String _pendingTransactionPaymentMethod = 'Cash';
 
   List<Map<String, dynamic>> _savingsTargets = [];
   final Set<int> _expandedSavingsTargets = {}; // Menyimpan ID target tabungan yang sedang di-expand
@@ -622,10 +625,38 @@ class _BerandaPageState extends State<BerandaPage> {
     }
   }
 
+  // Pemetaan kode ikon ke IconData untuk target tabungan
+  IconData _getSavingIcon(String? iconName) {
+    switch (iconName) {
+      case 'car':
+        return Icons.directions_car_rounded;
+      case 'computer':
+        return Icons.laptop_mac_rounded;
+      case 'motorcycle':
+        return Icons.two_wheeler_rounded;
+      case 'emergency':
+        return Icons.shield_rounded;
+      case 'house':
+        return Icons.home_rounded;
+      case 'travel':
+        return Icons.flight_takeoff_rounded;
+      case 'savings':
+      default:
+        return Icons.savings_rounded;
+    }
+  }
+
   Future<void> _createNewSavingsTarget(String name) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final targets = await _loadSavingsTargets();
+      
+      // Mencegah duplikasi nama target dari asisten AI
+      final bool exists = targets.any((t) => (t['name'] as String).toLowerCase() == name.toLowerCase());
+      if (exists) {
+        debugPrint("Target '$name' sudah terdaftar, membatalkan pembuatan duplikat.");
+        return;
+      }
       
       int maxId = 0;
       for (var t in targets) {
@@ -638,6 +669,7 @@ class _BerandaPageState extends State<BerandaPage> {
         "name": name,
         "targetAmount": _pendingNewTargetAmount,
         "currentAmount": 0.0,
+        "icon": "savings", // default dari AI
       });
       
       await prefs.setString('saving_targets_json', jsonEncode(targets));
@@ -658,9 +690,10 @@ class _BerandaPageState extends State<BerandaPage> {
            _pendingIncomeTitle.toLowerCase().contains('bayar') || 
            _pendingIncomeTitle.toLowerCase().contains('belanja'));
       
+      final String itemsDesc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
       final String desc = _pendingTransactionImagePath != null
-          ? 'Dicatat otomatis oleh Asisten AI\n[IMAGE_PATH]:$_pendingTransactionImagePath'
-          : 'Dicatat otomatis oleh Asisten AI';
+          ? '$itemsDesc\n[IMAGE_PATH]:$_pendingTransactionImagePath'
+          : itemsDesc;
 
       final response = await ApiService.createTransaction(
         type: txIsExpense ? 'expense' : 'income',
@@ -670,7 +703,7 @@ class _BerandaPageState extends State<BerandaPage> {
         date: DateTime.now().toIso8601String(),
       );
 
-      if (response['status'] == 'success') {
+      if (response['data'] != null) {
         // Jika sukses sinkron ke server Laravel, simpan ke lokal dan update target tabungan
         if (_pendingAllocations.isNotEmpty) {
           final List<Map<String, dynamic>> targets = await _loadSavingsTargets();
@@ -832,7 +865,7 @@ class _BerandaPageState extends State<BerandaPage> {
       messages.add({
         'sender': 'user',
         'text': text,
-        'image': imageToUpload?.path,
+        'image': imageToUpload,
       });
     });
     scrollToBottom();
@@ -849,7 +882,13 @@ class _BerandaPageState extends State<BerandaPage> {
       String aiReply = '';
       String? base64Image;
       if (imageToUpload != null) {
-        final bytes = await imageToUpload.readAsBytes();
+        final compressedBytes = await FlutterImageCompress.compressWithFile(
+          imageToUpload.absolute.path,
+          minWidth: 800,
+          minHeight: 800,
+          quality: 75,
+        );
+        final bytes = compressedBytes ?? await imageToUpload.readAsBytes();
         base64Image = base64.encode(bytes);
       }
 
@@ -857,16 +896,34 @@ class _BerandaPageState extends State<BerandaPage> {
         _pendingTransactionImagePath = imageToUpload?.path;
         final parsedResult = await ApiService.parseTransactionWithAI(text, imageBase64: base64Image);
         
-        if (parsedResult != null && parsedResult.isNotEmpty && parsedResult['amount'] != null) {
+        final double rawAmount = parsedResult != null && parsedResult['amount'] != null
+            ? (parsedResult['amount'] as num).toDouble()
+            : 0.0;
+
+        final bool isTransactionValid = parsedResult != null &&
+            parsedResult.isNotEmpty &&
+            parsedResult['isTransaction'] != false &&
+            parsedResult['isValid'] != false &&
+            rawAmount > 0;
+
+        if (isTransactionValid) {
           final String title = parsedResult['title'] ?? 'Transaksi';
-          final double amount = (parsedResult['amount'] as num).toDouble();
+          final double amount = rawAmount;
           final bool isExpense = parsedResult['isExpense'] == true || parsedResult['isExpense'] == 'true';
           final String paymentMethod = parsedResult['paymentMethod'] ?? 'Cash';
+          _pendingTransactionDescription = parsedResult['description'] as String?;
 
-          if (!isExpense) {
+          // Simpan data sementara ke pending state
+          _pendingIncomeAmount = amount;
+          _pendingIncomeTitle = title;
+          _pendingTransactionPaymentMethod = paymentMethod;
+
+          // JIKA GAMBAR DOANG DIKIRIM (tanpa pesan teks)
+          if (text.trim().isEmpty && imageToUpload != null) {
+            _assistantState = 4; // Beralih ke State 4 untuk konfirmasi
+            aiReply = "Saya mendeteksi transaksi sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah transaksi ini masuk ke **Pemasukan** atau **Pengeluaran**?";
+          } else if (!isExpense) {
             _assistantState = 1;
-            _pendingIncomeAmount = amount;
-            _pendingIncomeTitle = title;
             _pendingAllocations = [];
 
             // Muat target tabungan terbaru pengguna
@@ -889,9 +946,10 @@ class _BerandaPageState extends State<BerandaPage> {
             aiReply = "Saya mencatat Anda menerima pemasukan sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah Anda ingin memasukkan/mengalokasikan dana ini ke tabungan?\n\n$tabunganListStr\nCara memilih tabungan:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas 'Tidak' jika ingin menyimpan langsung ke Saldo Utama tanpa alokasi tabungan.";
           } else {
             // PENGELUARAN: Langsung simpan otomatis tanpa validasi Ya/Tidak
+            final String itemsDesc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
             final String desc = imageToUpload != null
-                ? 'Dicatat otomatis oleh Asisten AI\n[IMAGE_PATH]:${imageToUpload.path}'
-                : 'Dicatat otomatis oleh Asisten AI';
+                ? '$itemsDesc\n[IMAGE_PATH]:${imageToUpload.path}'
+                : itemsDesc;
 
             try {
               final response = await ApiService.createTransaction(
@@ -903,10 +961,13 @@ class _BerandaPageState extends State<BerandaPage> {
                 imageFile: imageToUpload,
               );
 
-              if (response['status'] == 'success') {
+              if (response['data'] != null) {
                 await _loadAllData();
                 final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
-                aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸";
+                final String details = _pendingTransactionDescription != null && _pendingTransactionDescription != 'Dicatat otomatis oleh Asisten AI'
+                    ? "\n\nDetail Belanja:\n$_pendingTransactionDescription"
+                    : "";
+                aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸$details";
               } else {
                 aiReply = "Gagal menyimpan pengeluaran '$title' ke server. Silakan coba lagi.";
               }
@@ -916,10 +977,14 @@ class _BerandaPageState extends State<BerandaPage> {
 
             _assistantState = 0;
             _pendingTransactionImagePath = null;
+            _pendingTransactionDescription = null;
           }
         } else {
           final historyList = messages.take(messages.length - 1).toList();
-          aiReply = await ApiService.chatWithAI(text, historyList, imageBase64: base64Image);
+          final trimmedHistory = historyList.length > 6
+              ? historyList.sublist(historyList.length - 6)
+              : historyList;
+          aiReply = await ApiService.chatWithAI(text, trimmedHistory, imageBase64: base64Image);
         }
       } else if (_assistantState == 1) {
         final textLower = text.toLowerCase().trim();
@@ -1000,10 +1065,12 @@ class _BerandaPageState extends State<BerandaPage> {
           }
           _assistantState = 0;
           _pendingTransactionImagePath = null;
+          _pendingTransactionDescription = null;
         } else if (textLower == 'tidak' || textLower == 'batal' || textLower == 'no' || textLower == 'cancel') {
           aiReply = "Transaksi telah dibatalkan secara aman. Ada lagi yang bisa saya bantu?";
           _assistantState = 0;
           _pendingTransactionImagePath = null;
+          _pendingTransactionDescription = null;
         } else {
           aiReply = "Mohon balas 'Ya' untuk menyimpan atau 'Tidak' untuk membatalkan.";
         }
@@ -1029,6 +1096,81 @@ class _BerandaPageState extends State<BerandaPage> {
         } else {
           aiReply = "Mohon balas 'Ya' untuk membuat target baru atau 'Tidak' untuk membatalkan.";
         }
+      } else if (_assistantState == 4) {
+        final textLower = text.toLowerCase().trim();
+        
+        if (textLower.contains('bukan') || textLower.contains('batal') || textLower == 'tidak' || textLower.contains('cancel')) {
+          _assistantState = 0;
+          _pendingTransactionImagePath = null;
+          _pendingTransactionDescription = null;
+          
+          final historyList = messages.take(messages.length - 1).toList();
+          final trimmedHistory = historyList.length > 6
+              ? historyList.sublist(historyList.length - 6)
+              : historyList;
+          aiReply = await ApiService.chatWithAI(text, trimmedHistory, imageBase64: base64Image);
+        } else if (textLower.contains('pemasukan') || textLower.contains('masuk') || textLower.contains('income') || textLower == '1') {
+          _assistantState = 1;
+          _pendingAllocations = [];
+          
+          _savingsTargets = await _loadSavingsTargets();
+          
+          String tabunganListStr = "";
+          if (_savingsTargets.isNotEmpty) {
+            tabunganListStr = "Daftar tabungan Anda saat ini:\n";
+            for (int i = 0; i < _savingsTargets.length; i++) {
+              final t = _savingsTargets[i];
+              final name = t['name'] ?? 'Tabungan';
+              final current = (t['currentAmount'] as num?)?.toDouble() ?? 0.0;
+              final target = (t['targetAmount'] as num?)?.toDouble() ?? 0.0;
+              tabunganListStr += "${i + 1}. $name (Terkumpul: Rp${_formatRupiahMentah(current)} / Rp${_formatRupiahMentah(target)})\n";
+            }
+          } else {
+            tabunganListStr = "(Belum ada target tabungan terdaftar)\n";
+          }
+          
+          aiReply = "Baik, transaksi sebesar Rp${_formatRupiahMentah(_pendingIncomeAmount)} untuk '$_pendingIncomeTitle' diatur sebagai **Pemasukan**.\n\nApakah Anda ingin memasukkan/mengalokasikan dana ini ke tabungan?\n\n$tabunganListStr\nCara memilih tabungan:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas 'Tidak' jika ingin menyimpan langsung ke Saldo Utama tanpa alokasi tabungan.";
+        } else if (textLower.contains('pengeluaran') || textLower.contains('keluar') || textLower.contains('expense') || textLower == '2') {
+          final String itemsDesc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
+          final String desc = _pendingTransactionImagePath != null
+              ? '$itemsDesc\n[IMAGE_PATH]:$_pendingTransactionImagePath'
+              : itemsDesc;
+
+          File? imageToUpload;
+          if (_pendingTransactionImagePath != null) {
+            imageToUpload = File(_pendingTransactionImagePath!);
+          }
+
+          try {
+            final response = await ApiService.createTransaction(
+              type: 'expense',
+              amount: _pendingIncomeAmount,
+              category: 'Belanja|$_pendingIncomeTitle',
+              description: desc,
+              date: DateTime.now().toIso8601String(),
+              imageFile: imageToUpload,
+            );
+
+            if (response['data'] != null) {
+              await _loadAllData();
+              final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
+              final String details = _pendingTransactionDescription != null && _pendingTransactionDescription != 'Dicatat otomatis oleh Asisten AI'
+                  ? "\n\nDetail Belanja:\n$_pendingTransactionDescription"
+                  : "";
+              aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(_pendingIncomeAmount)} untuk '$_pendingIncomeTitle' via $_pendingTransactionPaymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸$details";
+            } else {
+              aiReply = "Gagal menyimpan pengeluaran '$_pendingIncomeTitle' ke server. Silakan coba lagi.";
+            }
+          } catch (e) {
+            aiReply = "Gagal menyimpan pengeluaran: $e";
+          }
+
+          _assistantState = 0;
+          _pendingTransactionImagePath = null;
+          _pendingTransactionDescription = null;
+        } else {
+          aiReply = "Mohon ketik **Pemasukan**, **Pengeluaran**, atau **Bukan** jika gambar ini bukan bukti pembayaran.";
+        }
       }
 
       setStateSheet(() {
@@ -1040,7 +1182,7 @@ class _BerandaPageState extends State<BerandaPage> {
       });
       scrollToBottom();
       
-      await _incrementAILimit();
+      await _incrementAILimit(hasImage: imageToUpload != null);
       
       if (_currentAiSessionId.isNotEmpty) {
         await ApiService.saveAiChatHistory(_currentAiSessionId, "Sesi Asisten Keuangan", messages);
@@ -1049,6 +1191,7 @@ class _BerandaPageState extends State<BerandaPage> {
     } catch (e) {
       _assistantState = 0;
       _pendingTransactionImagePath = null;
+      _pendingTransactionDescription = null;
       final errorMsg = e.toString().toLowerCase();
       String friendlyMessage = 'Maaf, terjadi kesalahan saat memproses pesan Anda: $e';
       
@@ -1099,20 +1242,10 @@ class _BerandaPageState extends State<BerandaPage> {
     bool isLoadingLimit = true;
 
     void loadLocalUsage(StateSetter setStateSheet) async {
-      final prefs = await SharedPreferences.getInstance();
-      final today = DateTime.now().toIso8601String().split('T')[0];
-      final String lastDateKey = isPremium ? 'ai_premium_usage_date' : 'ai_free_usage_date';
-      final String usageCountKey = isPremium ? 'ai_premium_usage_count' : 'ai_free_usage_count';
-      
-      final lastDate = prefs.getString(lastDateKey);
-      int usageCount = prefs.getInt(usageCountKey) ?? 0;
-
-      if (lastDate != today) {
-        usageCount = 0;
-      }
+      int serverPercentage = await ApiService.getAIQuota();
 
       setStateSheet(() {
-        aiUsed = usageCount;
+        aiUsed = serverPercentage;
         isLoadingLimit = false;
       });
     }
@@ -1286,7 +1419,6 @@ class _BerandaPageState extends State<BerandaPage> {
     */
 
 
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1392,14 +1524,14 @@ class _BerandaPageState extends State<BerandaPage> {
                                 else
                                   Text(
                                     isPremium
-                                        ? 'Premium (Limit: $aiUsed/$aiLimit hari ini)'
-                                        : 'Limit Harian: $aiUsed/$aiLimit digunakan',
+                                        ? 'Premium (Kapasitas AI: $aiUsed%)'
+                                        : 'Kapasitas AI: $aiUsed%',
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w600,
                                       color: isPremium
                                           ? const Color(0xFF2ECC71)
-                                          : (aiUsed >= aiLimit
+                                          : (aiUsed <= 0
                                               ? Colors.redAccent
                                               : (isDarkMode ? Colors.white60 : Colors.black45)),
                                     ),
@@ -1411,12 +1543,12 @@ class _BerandaPageState extends State<BerandaPage> {
                                       child: ClipRRect(
                                         borderRadius: BorderRadius.circular(2),
                                         child: LinearProgressIndicator(
-                                          value: aiLimit > 0 ? (aiUsed / aiLimit).clamp(0.0, 1.0) : 0.0,
+                                          value: (aiUsed / 100.0).clamp(0.0, 1.0),
                                           backgroundColor: isDarkMode ? Colors.white10 : Colors.grey.shade200,
                                           valueColor: AlwaysStoppedAnimation<Color>(
                                             isPremium 
                                                 ? const Color(0xFF2ECC71) 
-                                                : (aiUsed >= aiLimit ? Colors.redAccent : const Color(0xFF8E44AD))
+                                                : (aiUsed <= 0 ? Colors.redAccent : const Color(0xFF8E44AD))
                                           ),
                                           minHeight: 4,
                                         ),
@@ -2816,6 +2948,7 @@ class _BerandaPageState extends State<BerandaPage> {
                                 badgeColor: Colors.transparent,
                                 badgeBg: Colors.transparent,
                                 paymentMethod: tx['paymentMethod'] as String? ?? 'Cash',
+                                receiptImageUrl: tx['receiptImageUrl'] as String?,
                               );
                             }).toList(),
                           ),
@@ -2967,49 +3100,19 @@ class _BerandaPageState extends State<BerandaPage> {
   }
 
   Future<bool> _checkAILimit() async {
-    final prefs = await SharedPreferences.getInstance();
-    final today = DateTime.now().toIso8601String().split('T')[0];
-
-    if (_userRole == 'premium' || _userRole == 'admin') {
-      final lastDate = prefs.getString('ai_premium_usage_date');
-      int usageCount = prefs.getInt('ai_premium_usage_count') ?? 0;
-
-      if (lastDate != today) {
-        usageCount = 0;
-        await prefs.setString('ai_premium_usage_date', today);
-        await prefs.setInt('ai_premium_usage_count', 0);
-      }
-
-      if (usageCount >= 50) { // Limit FUP Premium 50 request/hari
-        return false;
-      }
-      return true;
-    } else {
-      final lastDate = prefs.getString('ai_free_usage_date');
-      int usageCount = prefs.getInt('ai_free_usage_count') ?? 0;
-
-      if (lastDate != today) {
-        usageCount = 0;
-        await prefs.setString('ai_free_usage_date', today);
-        await prefs.setInt('ai_free_usage_count', 0);
-      }
-
-      if (usageCount >= 15) { // Limit Free 15 request/hari
-        return false;
-      }
-      return true;
-    }
+    int percentage = await ApiService.getAIQuota();
+    return percentage > 0;
   }
 
-  Future<void> _incrementAILimit() async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _incrementAILimit({bool hasImage = false}) async {
+    int costToApply = hasImage ? 25 : 8;
+    
+    // Premium rate limit: 2% per text, 5% per image scan
     if (_userRole == 'premium' || _userRole == 'admin') {
-      int usageCount = prefs.getInt('ai_premium_usage_count') ?? 0;
-      await prefs.setInt('ai_premium_usage_count', usageCount + 1);
-    } else {
-      int usageCount = prefs.getInt('ai_free_usage_count') ?? 0;
-      await prefs.setInt('ai_free_usage_count', usageCount + 1);
+      costToApply = hasImage ? 5 : 2;
     }
+    
+    await ApiService.decreaseAIQuota(costToApply);
   }
 
   Widget _buildDetailRow(String label, String value, bool isDarkMode) {
@@ -3280,6 +3383,7 @@ class _BerandaPageState extends State<BerandaPage> {
                         final double current = (target['currentAmount'] as num?)?.toDouble() ?? 0.0;
                         final double pct = goal > 0 ? (current / goal) * 100 : 0.0;
                         final bool isExpanded = _expandedSavingsTargets.contains(id);
+                        final String? iconCode = target['icon'] as String?;
 
                         return _buildSavingsTile(
                           id: id,
@@ -3293,6 +3397,7 @@ class _BerandaPageState extends State<BerandaPage> {
                           textColor: textColor,
                           subtitleColor: subtitleColor,
                           isDark: isDark,
+                          iconCode: iconCode,
                         );
                       },
                     ),
@@ -3315,6 +3420,7 @@ class _BerandaPageState extends State<BerandaPage> {
     required Color textColor,
     required Color subtitleColor,
     required bool isDark,
+    String? iconCode,
   }) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -3340,7 +3446,7 @@ class _BerandaPageState extends State<BerandaPage> {
                 color: sliceColor.withAlpha(20),
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.savings_rounded, color: sliceColor, size: 24),
+              child: Icon(_getSavingIcon(iconCode), color: sliceColor, size: 24),
             ),
             title: Text(
               name,
@@ -3410,15 +3516,21 @@ class _BerandaPageState extends State<BerandaPage> {
                 children: [
                   _buildDetailRow(name, 'Nama Sasaran', isDark),
                   const SizedBox(height: 8),
-                  _buildDetailRow('Rp ${_formatRupiahMentah(goal)}', 'Target Finansial', isDark),
+                  _buildDetailRow('Rp ${_formatRupiahFull(goal)}', 'Target Finansial', isDark),
                   const SizedBox(height: 8),
-                  _buildDetailRow('Rp ${_formatRupiahMentah(current)}', 'Saldo Terkumpul', isDark),
+                  _buildDetailRow('Rp ${_formatRupiahFull(current)}', 'Saldo Terkumpul', isDark),
                   const SizedBox(height: 8),
-                  _buildDetailRow('Rp ${_formatRupiahMentah(goal - current)}', 'Kekurangan Target', isDark),
+                  _buildDetailRow('Rp ${_formatRupiahFull(goal > current ? goal - current : 0.0)}', 'Kekurangan Target', isDark),
                   const SizedBox(height: 16),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
+                      TextButton.icon(
+                        icon: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFF2ECC71), size: 18),
+                        label: const Text('Tambah Tabungan', style: TextStyle(color: Color(0xFF2ECC71), fontSize: 12, fontWeight: FontWeight.bold)),
+                        onPressed: () => _showAddMoneyToSavingDialog(id, name, current, goal),
+                      ),
+                      const SizedBox(width: 12),
                       TextButton.icon(
                         icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFE74C3C), size: 18),
                         label: const Text('Hapus', style: TextStyle(color: Color(0xFFE74C3C), fontSize: 12, fontWeight: FontWeight.bold)),
@@ -3432,6 +3544,104 @@ class _BerandaPageState extends State<BerandaPage> {
           ],
         ],
       ),
+    );
+  }
+
+  void _showAddMoneyToSavingDialog(int id, String name, double current, double goal) {
+    final bool isDarkMode = isDarkModeNotifier.value;
+    final Color bgColor = isDarkMode ? const Color(0xFF13223C) : Colors.white;
+    final Color textColor = isDarkMode ? Colors.white : const Color(0xFF03254C);
+    final Color subColor = isDarkMode ? Colors.white70 : Colors.black54;
+    
+    final TextEditingController amountCtrl = TextEditingController();
+    
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          backgroundColor: bgColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: Text(
+            'Tambah Tabungan',
+            style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 16),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Sasaran: $name',
+                style: TextStyle(color: textColor, fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Terkumpul: Rp ${_formatRupiahFull(current)} / Rp ${_formatRupiahFull(goal)}',
+                style: TextStyle(color: subColor, fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: amountCtrl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: 'Nominal Nabung Hari Ini',
+                  labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
+                  hintText: 'Contoh: 50000',
+                  hintStyle: const TextStyle(fontSize: 12),
+                  enabledBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: isDarkMode ? Colors.white24 : Colors.grey.shade300),
+                  ),
+                  focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: isDarkMode ? const Color(0xFF2ECC71) : const Color(0xFF27AE60)),
+                  ),
+                ),
+                style: TextStyle(color: textColor),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isDarkMode ? const Color(0xFF2ECC71) : const Color(0xFF27AE60),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: () async {
+                final double? amount = double.tryParse(amountCtrl.text.trim());
+                if (amount != null && amount > 0) {
+                  final prefs = await SharedPreferences.getInstance();
+                  final targets = await _loadSavingsTargets();
+                  
+                  for (var t in targets) {
+                    if ((t['id'] as num?)?.toInt() == id) {
+                      final double curr = (t['currentAmount'] as num?)?.toDouble() ?? 0.0;
+                      t['currentAmount'] = curr + amount;
+                      break;
+                    }
+                  }
+                  
+                  await prefs.setString('saving_targets_json', jsonEncode(targets));
+                  await _loadAllData();
+                  if (context.mounted) {
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Berhasil menambah tabungan Rp ${_formatRupiahFull(amount)} ke target $name!'),
+                        backgroundColor: const Color(0xFF2ECC71),
+                      ),
+                    );
+                  }
+                }
+              },
+              child: const Text('Simpan', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -3540,77 +3750,167 @@ class _BerandaPageState extends State<BerandaPage> {
     showDialog(
       context: context,
       builder: (context) {
-        return AlertDialog(
-          backgroundColor: bgColor,
-          title: Text(
-            'Tambah Target Baru',
-            style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Nama Target',
-                  labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
-                  hintText: 'Contoh: Beli Motor, Liburan Jepang',
-                  hintStyle: const TextStyle(fontSize: 12),
-                ),
-                style: TextStyle(color: textColor),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: amountCtrl,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: 'Target Nominal',
-                  labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
-                  hintText: 'Contoh: 15000000',
-                  hintStyle: const TextStyle(fontSize: 12),
-                ),
-                style: TextStyle(color: textColor),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Batal', style: TextStyle(color: Colors.grey)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C),
-              ),
-              onPressed: () async {
-                final name = nameCtrl.text.trim();
-                final double? amount = double.tryParse(amountCtrl.text.trim());
-                
-                if (name.isNotEmpty && amount != null && amount > 0) {
-                  final prefs = await SharedPreferences.getInstance();
-                  final targets = await _loadSavingsTargets();
-                  
-                  int maxId = 0;
-                  for (var t in targets) {
-                    int id = (t['id'] as num?)?.toInt() ?? 0;
-                    if (id > maxId) maxId = id;
-                  }
-                  
-                  targets.add({
-                    "id": maxId + 1,
-                    "name": name,
-                    "targetAmount": amount,
-                    "currentAmount": 0.0,
+        String selectedIcon = 'savings';
+        
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Widget buildIconOption(String code, IconData icon, String label) {
+              final bool isSelected = selectedIcon == code;
+              final Color activeColor = isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C);
+              return GestureDetector(
+                onTap: () {
+                  setDialogState(() {
+                    selectedIcon = code;
                   });
-                  
-                  await prefs.setString('saving_targets_json', jsonEncode(targets));
-                  await _loadAllData();
-                  if (context.mounted) Navigator.pop(context);
-                }
-              },
-              child: const Text('Simpan', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            ),
-          ],
+                },
+                child: Container(
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isSelected ? activeColor.withAlpha(30) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isSelected ? activeColor : Colors.grey.shade300,
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        icon, 
+                        size: 20, 
+                        color: isSelected ? activeColor : Colors.grey,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        label, 
+                        style: TextStyle(
+                          fontSize: 9, 
+                          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                          color: isSelected ? (isDarkMode ? Colors.white : activeColor) : Colors.grey,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return AlertDialog(
+              backgroundColor: bgColor,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              title: Text(
+                'Tambah Target Baru',
+                style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Nama Target',
+                      labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
+                      hintText: 'Contoh: Beli Motor, Liburan Jepang',
+                      hintStyle: const TextStyle(fontSize: 12),
+                    ),
+                    style: TextStyle(color: textColor),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Target Nominal',
+                      labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
+                      hintText: 'Contoh: 15000000',
+                      hintStyle: const TextStyle(fontSize: 12),
+                    ),
+                    style: TextStyle(color: textColor),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Pilih Avatar / Kategori Sasaran:',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: textColor),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 58,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        buildIconOption('savings', Icons.savings_rounded, 'Umum'),
+                        buildIconOption('car', Icons.directions_car_rounded, 'Mobil'),
+                        buildIconOption('computer', Icons.laptop_mac_rounded, 'Komputer'),
+                        buildIconOption('motorcycle', Icons.two_wheeler_rounded, 'Motor'),
+                        buildIconOption('emergency', Icons.shield_rounded, 'Darurat'),
+                        buildIconOption('house', Icons.home_rounded, 'Rumah'),
+                        buildIconOption('travel', Icons.flight_takeoff_rounded, 'Travel'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () async {
+                    final name = nameCtrl.text.trim();
+                    final double? amount = double.tryParse(amountCtrl.text.trim());
+                    
+                    if (name.isNotEmpty && amount != null && amount > 0) {
+                      final prefs = await SharedPreferences.getInstance();
+                      final targets = await _loadSavingsTargets();
+                      
+                      // Cek Duplikat Nama Target
+                      final bool exists = targets.any((t) => (t['name'] as String).toLowerCase() == name.toLowerCase());
+                      if (exists) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Target dengan nama "$name" sudah terdaftar!'),
+                              backgroundColor: Colors.redAccent,
+                            ),
+                          );
+                        }
+                        return;
+                      }
+
+                      int maxId = 0;
+                      for (var t in targets) {
+                        int id = (t['id'] as num?)?.toInt() ?? 0;
+                        if (id > maxId) maxId = id;
+                      }
+                      
+                      targets.add({
+                        "id": maxId + 1,
+                        "name": name,
+                        "targetAmount": amount,
+                        "currentAmount": 0.0,
+                        "icon": selectedIcon,
+                      });
+                      
+                      await prefs.setString('saving_targets_json', jsonEncode(targets));
+                      await _loadAllData();
+                      if (context.mounted) Navigator.pop(context);
+                    }
+                  },
+                  child: const Text('Simpan', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            );
+          },
         );
       },
     );
@@ -3658,7 +3958,7 @@ class _BerandaPageState extends State<BerandaPage> {
               ),
               const SizedBox(height: 16),
               Text(
-                isPremium ? 'Batas Harian Premium Tercapai!' : 'Limit AI Harian Tercapai!',
+                isPremium ? 'Kapasitas AI Premium Habis!' : 'Limit AI Harian Habis (0%)!',
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
@@ -3668,8 +3968,8 @@ class _BerandaPageState extends State<BerandaPage> {
               const SizedBox(height: 8),
               Text(
                 isPremium
-                    ? 'Anda telah mencapai batas wajar penggunaan AI Premium (50 request/hari). Silakan coba lagi besok untuk menjaga performa layanan.'
-                    : 'Anda telah menggunakan 5x akses AI gratis hari ini. Upgrade ke Premium untuk akses tanpa batas dan fitur eksklusif lainnya.',
+                    ? 'Anda telah mencapai batas wajar kapasitas penggunaan AI Premium (0% tersisa). Silakan coba lagi besok untuk menjaga performa layanan.'
+                    : 'Kapasitas AI harian gratis Anda telah mencapai 0%. Silakan upgrade ke Premium untuk mendapatkan kapasitas AI tak terbatas!',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
               ),
@@ -3816,6 +4116,7 @@ class ExpandableExpenseItem extends StatefulWidget {
   final Color badgeColor;
   final Color badgeBg;
   final String paymentMethod;
+  final String? receiptImageUrl;
 
   const ExpandableExpenseItem({
     super.key,
@@ -3832,6 +4133,7 @@ class ExpandableExpenseItem extends StatefulWidget {
     required this.badgeColor,
     required this.badgeBg,
     required this.paymentMethod,
+    this.receiptImageUrl,
   });
 
   @override
@@ -3983,18 +4285,51 @@ class _ExpandableExpenseItemState extends State<ExpandableExpenseItem> {
                               height: 1.4,
                             ),
                           ),
-                          if (imagePath != null && File(imagePath).existsSync()) ...[
-                            const SizedBox(height: 12),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: Image.file(
-                                File(imagePath),
-                                width: double.infinity,
-                                height: 200,
-                                fit: BoxFit.cover,
-                              ),
-                            ),
-                          ],
+                          Builder(
+                            builder: (context) {
+                              final hasLocal = imagePath != null && File(imagePath).existsSync();
+                              final hasNetwork = widget.receiptImageUrl != null && widget.receiptImageUrl!.isNotEmpty;
+
+                              if (hasLocal || hasNetwork) {
+                                return Column(
+                                  children: [
+                                    const SizedBox(height: 12),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: hasLocal
+                                          ? Image.file(
+                                              File(imagePath),
+                                              width: double.infinity,
+                                              height: 200,
+                                              fit: BoxFit.cover,
+                                            )
+                                          : Image.network(
+                                              widget.receiptImageUrl!,
+                                              width: double.infinity,
+                                              height: 200,
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (context, error, stackTrace) {
+                                                return Container(
+                                                  height: 80,
+                                                  color: isDarkMode ? Colors.grey.shade900 : Colors.grey.shade200,
+                                                  alignment: Alignment.center,
+                                                  child: Text(
+                                                    'Gagal memuat gambar struk dari server',
+                                                    style: TextStyle(
+                                                      color: isDarkMode ? Colors.white54 : Colors.black54, 
+                                                      fontSize: 12
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                    ),
+                                  ],
+                                );
+                              }
+                              return const SizedBox.shrink();
+                            }
+                          ),
                         ],
                       );
                     }

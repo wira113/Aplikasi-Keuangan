@@ -443,8 +443,9 @@ class _ScanStrukPageState extends State<ScanStrukPage>
 
       if (mounted) {
         _showSnack('✅ Transaksi berhasil disimpan ke pengeluaran!');
+        final navigator = Navigator.of(context); // simpan sebelum await
         await Future.delayed(const Duration(milliseconds: 800));
-        Navigator.of(context).pop(true); // pop dengan result=true agar caller bisa refresh
+        navigator.pop(true); // pop dengan result=true agar caller bisa refresh
       }
     } on Exception catch (e) {
       _showSnack('❌ Gagal menyimpan: ${e.toString().replaceAll("Exception: ", "")}');

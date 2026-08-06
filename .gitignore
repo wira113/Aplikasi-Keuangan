@@ -76,3 +76,5 @@ app.*.map.json
 
 # Agent Context Cache
 .agent_context/
+
+.agent_context/

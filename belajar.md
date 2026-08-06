@@ -22797,11 +22797,1770 @@ onPressed: () async {
 },
 ```
 
+---
+
+## 6. Panduan Perbaikan Tiga Bug Utama (AI Chat Signature, Chat Image Preview, & Persistent Receipt Images)
+
+Panduan ini berisi penjelasan rinci dan potongan kode lengkap untuk menyelesaikan 3 bug utama pada alur Flutter + Laravel.
+
+---
+
+### A. Perbaikan BUG 1 & 3: Penandatanganan HMAC pada API Client dan Mapping Image URL
+
+#### Lokasi File: [lib/services/api_service.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/services/api_service.dart)
+
+Buka berkas `lib/services/api_service.dart`. Kami melakukan dua hal di sini:
+1. Menambahkan tanda tangan HMAC ke request `MultipartRequest` (menggunakan `body: null` karena request multipart tidak dibaca secara raw content di backend).
+2. Menandatangani headers untuk seluruh endpoint yang sebelumnya terlewat (`logout`, `verifySession`, `getAiChatHistories`, `saveAiChatHistory`, `deleteAiChatHistory`, `updateUserRole`).
+3. Memetakan field `receipt_image_url` dari server ke field `'imagePath'` lokal, agar list transaksi utama (`transaksi.dart`) dapat memuat gambar struk secara permanen dari server.
+
+Gantikan fungsi-fungsi terkait dengan kode di bawah ini:
+
+```dart
+  // 1. MODIFIKASI: Mengaktifkan HMAC signed headers pada logout()
+  static Future<void> logout() async {
+    try {
+      await SocialAuthService.logoutAllProviders();
+      final String? token = await _getSecureToken();
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('isLoggedIn');
+      await prefs.remove('last_active_time');
+      await prefs.remove('user_id');
+      await prefs.remove('user_name');
+      await prefs.remove('user_email');
+      await prefs.remove('user_role');
+      await prefs.remove('budget_limit');
+      await prefs.remove('budget_limit_global');
+      await prefs.remove('transactions_json');
+      await prefs.remove('budget_pemasukan');
+      await prefs.remove('ai_chat_history');
+
+      await _deleteSecureToken();
+
+      if (token != null && token.isNotEmpty) {
+        // Menggunakan _signedHeaders untuk verifikasi HMAC
+        http.post(
+          Uri.parse('$baseUrl/logout'),
+          headers: await _signedHeaders(token: token),
+        ).timeout(const Duration(seconds: 5)).catchError((_) => http.Response('', 500));
+      }
+    } catch (_) {}
+  }
+
+  // 2. MODIFIKASI: Mengaktifkan HMAC signed headers pada verifySession()
+  static Future<bool> verifySession() async {
+    final String? token = await _getSecureToken();
+    if (token == null || token.isEmpty) return false;
+
+    try {
+      final response = await http.get(
+        Uri.parse('$baseUrl/profile'),
+        headers: await _signedHeaders(token: token), // Ditandatangani HMAC
+      ).timeout(const Duration(seconds: 5));
+
+      return response.statusCode == 200;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // 3. MODIFIKASI: Mengaktifkan HMAC signed headers pada createTransaction() (Multipart)
+  static Future<Map<String, dynamic>> createTransaction({
+    required String type,
+    required double amount,
+    required String category,
+    required String? description,
+    required String date,
+    File? imageFile,
+    String? merchantName,
+    String? receiptJson,
+    String? receiptScanSource,
+    String? receiptConfidence,
+  }) async {
+    try {
+      if (imageFile != null) {
+        final uri = Uri.parse('$baseUrl/transactions');
+        final request = http.MultipartRequest('POST', uri);
+
+        final token = await _getSecureToken();
+        // Dapatkan signed headers HMAC secara global
+        final signedHeaders = await _signedHeaders(token: token);
+        request.headers.addAll(signedHeaders);
+
+        request.fields['type'] = type;
+        request.fields['amount'] = amount.toString();
+        request.fields['category'] = category;
+        request.fields['description'] = description ?? '';
+        request.fields['date'] = date;
+        if (merchantName != null) request.fields['merchant_name'] = merchantName;
+        if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
+        if (receiptScanSource != null) request.fields['receipt_scan_source'] = receiptScanSource;
+        if (receiptConfidence != null) request.fields['receipt_confidence'] = receiptConfidence;
+
+        request.files.add(
+          await http.MultipartFile.fromPath('receipt_image', imageFile.path),
+        );
+
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+        final response = await http.Response.fromStream(streamedResponse);
+        final data = jsonDecode(response.body);
+
+        if (response.statusCode == 201 || response.statusCode == 200) {
+          return data;
+        } else {
+          throw Exception(data['message'] ?? 'Gagal menyimpan transaksi beserta foto.');
+        }
+      }
+
+      if (receiptJson != null || merchantName != null) {
+        final uri = Uri.parse('$baseUrl/transactions');
+        final request = http.MultipartRequest('POST', uri);
+        final token = await _getSecureToken();
+        
+        final signedHeaders = await _signedHeaders(token: token);
+        request.headers.addAll(signedHeaders);
+
+        request.fields['type'] = type;
+        request.fields['amount'] = amount.toString();
+        request.fields['category'] = category;
+        request.fields['description'] = description ?? '';
+        request.fields['date'] = date;
+        if (merchantName != null) request.fields['merchant_name'] = merchantName;
+        if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
+        if (receiptScanSource != null) request.fields['receipt_scan_source'] = receiptScanSource;
+        if (receiptConfidence != null) request.fields['receipt_confidence'] = receiptConfidence;
+
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+        final response = await http.Response.fromStream(streamedResponse);
+        final data = jsonDecode(response.body);
+        if (response.statusCode == 201 || response.statusCode == 200) return data;
+        throw Exception(data['message'] ?? 'Gagal menyimpan transaksi.');
+      }
+
+      final String requestBody = jsonEncode({
+        'type': type,
+        'amount': amount,
+        'category': category,
+        'description': description,
+        'date': date,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/transactions'),
+        headers: await _signedHeaders(body: requestBody),
+        body: requestBody,
+      ).timeout(const Duration(seconds: 5));
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        return data;
+      } else {
+        throw Exception(data['message'] ?? 'Gagal menyimpan transaksi.');
+      }
+    } catch (e) {
+      throw Exception(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  // 4. MODIFIKASI: Memetakan receiptImageUrl ke field imagePath dan receiptImageUrl agar dibaca oleh transaksi.dart
+  static Future<void> syncTransactionsWithLocalStorage() async {
+    try {
+      final List<dynamic> apiData = await fetchTransactions();
+      final prefs = await SharedPreferences.getInstance();
+
+      if (apiData.isNotEmpty) {
+        final List<Map<String, dynamic>> convertedList = apiData.map((item) {
+          final double amount = (item['amount'] as num?)?.toDouble() ?? 0.0;
+          final String type = item['type'] ?? 'expense';
+          final bool isExpense = type == 'expense';
+          final String dbCategory = item['category'] ?? 'Lain-lain';
+          final String description = item['description'] ?? 'Tidak ada deskripsi';
+          final String dateStr = item['date'] ?? DateTime.now().toIso8601String();
+          final DateTime parsedDate = DateTime.tryParse(dateStr) ?? DateTime.now();
+
+          String categoryLabel = dbCategory;
+          String title = dbCategory;
+          if (dbCategory.contains('|')) {
+            final parts = dbCategory.split('|');
+            categoryLabel = parts[0];
+            title = parts[1];
+          }
+
+          IconData iconData = Icons.receipt;
+          Color iconColor = const Color(0xFFE74C3C);
+          final catLower = categoryLabel.toLowerCase();
+
+          if (isExpense) {
+            if (catLower.contains('makan') || catLower.contains('nasi') || catLower.contains('restoran') || catLower.contains('food')) {
+              iconData = Icons.restaurant;
+              iconColor = const Color(0xFFE74C3C);
+            } else if (catLower.contains('listrik') || catLower.contains('token') || catLower.contains('bolt')) {
+              iconData = Icons.bolt;
+              iconColor = const Color(0xFFF1C40F);
+            } else if (catLower.contains('air') || catLower.contains('water')) {
+              iconData = Icons.water_drop;
+              iconColor = const Color(0xFF3498DB);
+            } else if (catLower.contains('belanja') || catLower.contains('shopping') || catLower.contains('baju')) {
+              iconData = Icons.shopping_bag;
+              iconColor = const Color(0xFF9B59B6);
+            } else if (catLower.contains('mobil') || catLower.contains('motor') || catLower.contains('bensin') || catLower.contains('transport')) {
+              iconData = Icons.directions_car;
+              iconColor = const Color(0xFF3498DB);
+            } else if (catLower.contains('hp') || catLower.contains('handphone') || catLower.contains('phone') || catLower.contains('pulsa')) {
+              iconData = Icons.phone_android;
+              iconColor = const Color(0xFF1ABC9C);
+            } else {
+              iconData = Icons.receipt;
+              iconColor = const Color(0xFFE74C3C);
+            }
+          } else {
+            iconData = Icons.arrow_downward;
+            iconColor = const Color(0xFF2ECC71);
+          }
+
+          final formattedAmount = '${isExpense ? "-" : "+"}Rp ${amount.toStringAsFixed(0).replaceAllMapped(RegExp(r"(\d{1,3})(?=(\d{3})+(?!\d))"), (Match m) => "${m[1]}.")}';
+          final hour = parsedDate.hour.toString().padLeft(2, '0');
+          final minute = parsedDate.minute.toString().padLeft(2, '0');
+          final timeStr = '$hour.$minute';
+
+          const names = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+          final formattedDate = '${parsedDate.day} ${names[parsedDate.month - 1]} ${parsedDate.year}';
+
+          final now = DateTime.now();
+          String dateGroup = formattedDate;
+          if (parsedDate.year == now.year && parsedDate.month == now.month) {
+            if (parsedDate.day == now.day) {
+              dateGroup = 'Hari Ini';
+            } else if (parsedDate.day == now.subtract(const Duration(days: 1)).day) {
+              dateGroup = 'Kemarin';
+            }
+          }
+
+          String paymentMethod = item['payment_method'] ?? 'Transfer';
+          if (description.toLowerCase().contains('cash') || description.toLowerCase().contains('tunai')) {
+            paymentMethod = 'Cash';
+          }
+
+          return {
+            'id': item['id'],
+            'iconCodePoint': iconData.codePoint,
+            'iconFontFamily': iconData.fontFamily ?? 'MaterialIcons',
+            'iconColorValue': iconColor.toARGB32(),
+            'bgColorValue': iconColor.withAlpha(20).toARGB32(),
+            'title': title,
+            'time': timeStr,
+            'amount': formattedAmount,
+            'isExpense': isExpense,
+            'dateGroup': dateGroup,
+            'numericAmount': amount,
+            'description': description,
+            'paymentMethod': paymentMethod,
+            'date': formattedDate,
+            'imagePath': item['receipt_image_url'], // MODIFIKASI: Petakan untuk imagePath agar dibaca oleh transaksi.dart
+            'merchantName': item['merchant_name'],
+            'receiptImageUrl': item['receipt_image_url'], // MODIFIKASI: Tetap isi receiptImageUrl
+            'receiptJson': item['receipt_json'] != null ? jsonEncode(item['receipt_json']) : null,
+            'receiptScanSource': item['receipt_scan_source'],
+            'receiptConfidence': item['receipt_confidence'],
+          };
+        }).toList();
+
+        await prefs.setString('transactions_json', jsonEncode(convertedList));
+      }
+    } catch (e) {
+      debugPrint("Offline mode fallback: $e");
+    }
+  }
+
+  // 5. MODIFIKASI: Mengaktifkan HMAC signed headers pada getAiChatHistories()
+  static Future<List<Map<String, dynamic>>> getAiChatHistories() async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return [];
+      final response = await http.get(
+        Uri.parse('$baseUrl/ai/chat-histories'),
+        headers: await _signedHeaders(token: token), // Menggunakan _signedHeaders
+      ).timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['status'] == 'success' && data['data'] != null) {
+          return List<Map<String, dynamic>>.from(data['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint("Gagal mengambil riwayat chat AI dari server: $e");
+    }
+    return [];
+  }
+
+  // 6. MODIFIKASI: Mengaktifkan HMAC signed headers pada saveAiChatHistory()
+  static Future<bool> saveAiChatHistory(String sessionId, String title, List<dynamic> messages) async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return false;
+      
+      final String requestBody = jsonEncode({
+        'session_id': sessionId,
+        'title': title,
+        'messages': messages,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/ai/chat-histories/save'),
+        headers: await _signedHeaders(body: requestBody, token: token), // Menggunakan _signedHeaders
+        body: requestBody,
+      ).timeout(const Duration(seconds: 15));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal menyimpan riwayat chat AI ke server: $e");
+      return false;
+    }
+  }
+
+  // 7. MODIFIKASI: Mengaktifkan HMAC signed headers pada deleteAiChatHistory()
+  static Future<bool> deleteAiChatHistory(String sessionId) async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return false;
+      final response = await http.delete(
+        Uri.parse('$baseUrl/ai/chat-histories/$sessionId'),
+        headers: await _signedHeaders(token: token), // Menggunakan _signedHeaders
+      ).timeout(const Duration(seconds: 15));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal menghapus riwayat chat AI dari server: $e");
+      return false;
+    }
+  }
+
+  // 8. MODIFIKASI: Mengaktifkan HMAC signed headers pada updateUserRole()
+  static Future<bool> updateUserRole(String role) async {
+    try {
+      final token = await _getSecureToken();
+      if (token == null) return false;
+
+      final String requestBody = jsonEncode({
+        'role': role,
+      });
+
+      final response = await http.post(
+        Uri.parse('$baseUrl/profile/role'),
+        headers: await _signedHeaders(body: requestBody, token: token), // Menggunakan _signedHeaders
+        body: requestBody,
+      ).timeout(const Duration(seconds: 15));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint("Gagal memperbarui role akun ke server: $e");
+      return false;
+    }
+  }
+```
+
+---
+
+### B. Perbaikan BUG 2: Chat Image Preview (Menyimpan File Object ke Chat List)
+
+#### Lokasi File: [lib/beranda/beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart)
+
+Buka berkas `lib/beranda/beranda.dart`. Lakukan perubahan pada fungsi `_handleUserMessage` (Sekitar Baris 830-845):
+
+```dart
+    // Sebelum:
+    setStateSheet(() {
+      messages.add({
+        'sender': 'user',
+        'text': text,
+        'image': imageToUpload?.path, // Ini menyimpan String path
+      });
+    });
+
+    // Sesudah (Ganti dengan kode ini):
+    setStateSheet(() {
+      messages.add({
+        'sender': 'user',
+        'text': text,
+        'image': imageToUpload, // MODIFIKASI: Simpan objek File utuh agar cast 'as File?' berhasil
+      });
+    });
+```
+
+---
+
+### C. Perbaikan BUG 1 & 3: Response Checking & Fallback Network Image pada Dashboard
+
+#### Lokasi File: [lib/beranda/beranda.dart](file:///d:/Tugas%20dan%20Porto%20Ngoding/Flutter/Porto%20Belajar/aplikasi_keuangan/lib/beranda/beranda.dart)
+
+Buka berkas `lib/beranda/beranda.dart`.
+
+#### 1. Ubah validasi status sukses setelah createTransaction() (Sekitar Baris 906 & 673)
+Ubah pengecekan `response['status'] == 'success'` menjadi `response['data'] != null`.
+
+Di baris 906 (alur pengeluaran):
+```dart
+              // Sebelum:
+              if (response['status'] == 'success') {
+                await _loadAllData();
+                final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
+                aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸";
+              }
+              
+              // Sesudah (Ganti dengan kode ini):
+              if (response['data'] != null) { // MODIFIKASI: Cek key 'data' dari Laravel TransactionResource
+                await _loadAllData();
+                final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
+                aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸";
+              }
+```
+
+Di baris 673 (alur pemasukan):
+```dart
+      // Sebelum:
+      if (response['status'] == 'success') {
+        
+      // Sesudah (Ganti dengan kode ini):
+      if (response['data'] != null) { // MODIFIKASI: Cek key 'data' dari Laravel TransactionResource
+```
+
+#### 2. Tambahkan parameter `receiptImageUrl` ke `ExpandableExpenseItem` (Sekitar Baris 3805)
+Ubah deklarasi kelas `ExpandableExpenseItem` dan state-nya untuk menyertakan `receiptImageUrl`:
+
+```dart
+class ExpandableExpenseItem extends StatefulWidget {
+  final IconData icon;
+  final Color iconColor;
+  final Color bgColor;
+  final String title;
+  final String time;
+  final String amount;
+  final String date;
+  final String description;
+  final String totalMonth;
+  final String badgeText;
+  final Color badgeColor;
+  final Color badgeBg;
+  final String paymentMethod;
+  final String? receiptImageUrl; // MODIFIKASI: Tambahkan field baru
+
+  const ExpandableExpenseItem({
+    super.key,
+    required this.icon,
+    required this.iconColor,
+    required this.bgColor,
+    required this.title,
+    required this.time,
+    required this.amount,
+    required this.date,
+    required this.description,
+    required this.totalMonth,
+    required this.badgeText,
+    required this.badgeColor,
+    required this.badgeBg,
+    required this.paymentMethod,
+    this.receiptImageUrl, // MODIFIKASI
+  });
+
+  @override
+  State<ExpandableExpenseItem> createState() => _ExpandableExpenseItemState();
+}
+```
+
+#### 3. Kirim parameter `receiptImageUrl` saat inisialisasi di `ListView` (Sekitar Baris 2805)
+```dart
+                              // Sebelum:
+                              return ExpandableExpenseItem(
+                                icon: icon,
+                                iconColor: iconColor,
+                                bgColor: iconColor,
+                                title: tx['title'] as String? ?? '-',
+                                time: '${tx['dateGroup'] ?? 'Hari Ini'}, ${tx['time'] ?? ''}',
+                                amount: _formatRupiahFull(amount),
+                                date: tx['date'] as String? ?? '-',
+                                description: tx['description'] as String? ?? 'Tidak ada deskripsi',
+                                totalMonth: _formatRupiahFull(amount),
+                                badgeText: '',
+                                badgeColor: Colors.transparent,
+                                badgeBg: Colors.transparent,
+                                paymentMethod: tx['paymentMethod'] as String? ?? 'Cash',
+                              );
+
+                              // Sesudah (Ganti dengan kode ini):
+                              return ExpandableExpenseItem(
+                                icon: icon,
+                                iconColor: iconColor,
+                                bgColor: iconColor,
+                                title: tx['title'] as String? ?? '-',
+                                time: '${tx['dateGroup'] ?? 'Hari Ini'}, ${tx['time'] ?? ''}',
+                                amount: _formatRupiahFull(amount),
+                                date: tx['date'] as String? ?? '-',
+                                description: tx['description'] as String? ?? 'Tidak ada deskripsi',
+                                totalMonth: _formatRupiahFull(amount),
+                                badgeText: '',
+                                badgeColor: Colors.transparent,
+                                badgeBg: Colors.transparent,
+                                paymentMethod: tx['paymentMethod'] as String? ?? 'Cash',
+                                receiptImageUrl: tx['receiptImageUrl'] as String?, // MODIFIKASI: Teruskan URL gambar
+                              );
+```
+
+#### 4. Tambahkan logic render Fallback Network Image pada `ExpandableExpenseItem` (Sekitar Baris 3986)
+Cari baris `if (imagePath != null && File(imagePath).existsSync())` di dalam `_ExpandableExpenseItemState` dan gantikan blok tersebut dengan builder penanganan fallback gambar berikut:
+
+```dart
+                          // Sebelum:
+                          if (imagePath != null && File(imagePath).existsSync()) ...[
+                            const SizedBox(height: 12),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.file(
+                                File(imagePath),
+                                width: double.infinity,
+                                height: 200,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ],
+
+                          // Sesudah (Ganti dengan kode ini):
+                          Builder(
+                            builder: (context) {
+                              final hasLocal = imagePath != null && File(imagePath).existsSync();
+                              final hasNetwork = widget.receiptImageUrl != null && widget.receiptImageUrl!.isNotEmpty;
+
+                              if (hasLocal || hasNetwork) {
+                                return Column(
+                                  children: [
+                                    const SizedBox(height: 12),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: hasLocal
+                                          ? Image.file(
+                                              File(imagePath),
+                                              width: double.infinity,
+                                              height: 200,
+                                              fit: BoxFit.cover,
+                                            )
+                                          : Image.network(
+                                              widget.receiptImageUrl!,
+                                              width: double.infinity,
+                                              height: 200,
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (context, error, stackTrace) {
+                                                return Container(
+                                                  height: 80,
+                                                  color: isDarkMode ? Colors.grey.shade900 : Colors.grey.shade200,
+                                                  alignment: Alignment.center,
+                                                  child: Text(
+                                                    'Gagal memuat gambar struk dari server',
+                                                    style: TextStyle(
+                                                      color: isDarkMode ? Colors.white54 : Colors.black54, 
+                                                      fontSize: 12
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                    ),
+                                  ],
+                                );
+                              }
+                              return const SizedBox.shrink();
+                            }
+                          )
+```
+
+```
 
 
 
 
+---
+
+# 🧾 Panduan: Fitur Struk Digital (AI OCR Scan) — M-Walletku
+
+> **Tanggal:** 3 Agustus 2026  
+> Panduan implementasi fitur **scan struk fisik → struk digital** menggunakan AI Gemini.  
+> Backend dan model sudah siap. Yang perlu diimplementasi adalah sisi **Flutter (frontend)**.
+
+---
+
+## 📊 Arsitektur & Alur Fitur
+
+```
+User foto struk
+      │
+      ▼
+[Flutter] _scanReceiptAndFill()
+      │  image_picker → ambil foto / galeri
+      │  flutter_image_compress → kompres jadi WebP
+      │  convert ke base64
+      │
+      ▼
+POST /api/ai/scan-receipt   ← Backend sudah ada!
+{ image_base64: "..." }
+      │
+      ▼
+[Laravel] AiController::scanReceipt()
+      │  Kirim ke Gemini Vision API
+      │  Parse JSON hasil OCR
+      │
+      ▼
+Response JSON:
+{
+  "store_name": "Indomaret",
+  "transaction_date": "2026-08-03",
+  "items": [...],
+  "total_amount": 85000,
+  "payment_method": "QRIS",
+  "receipt_confidence": "HIGH"
+}
+      │
+      ▼
+[Flutter] Auto-fill form transaksi
+      │  + simpan receipt_image (file asli)
+      │  + simpan receipt_json (hasil scan)
+      │
+      ▼
+POST /api/transactions   ← Sudah ada!
+(multipart: receipt_image + receipt_json + ...)
+      │
+      ▼
+[Riwayat Transaksi] tile bertanda "🧾 Scan AI"
+      │  tap → ReceiptDetailPage (sudah ada!)
+```
+
+---
+
+## ✅ Yang Sudah Ada (Tidak Perlu Buat Ulang)
+
+| Komponen | File | Status |
+|---|---|---|
+| Backend endpoint scan | `AiController::scanReceipt()` | ✅ Sudah ada |
+| Backend simpan transaksi + gambar | `TransactionController::store()` | ✅ Sudah ada |
+| Model `receipt_image`, `receipt_json` | `Transaction.php` | ✅ Sudah ada |
+| API service `createTransaction()` | `api_service.dart` (baris ~600) | ✅ Sudah ada (support receipt) |
+| Model `TransactionItem` dengan receipt fields | `transaksi.dart` (baris ~1975) | ✅ Sudah ada |
+| Halaman detail struk | `receipt_detail_page.dart` | ✅ Sudah ada |
+| Package `image_picker` & `flutter_image_compress` | `pubspec.yaml` | ✅ Sudah ada |
+| Route API `/ai/scan-receipt` | `routes/api.php` baris 45 | ✅ Sudah ada |
+
+---
+
+## 🔧 Yang Perlu Ditambahkan di Flutter
+
+Ada **2 bagian** yang perlu kamu tambahkan di `transaksi.dart`:
+
+1. **Method `_scanReceiptAndFill()`** — fungsi untuk scan + auto-fill form
+2. **Tombol "Scan Struk" di form** — muncul di `_AddTransactionFormState`
+
+---
+
+## 📝 STEP 1 — Tambah variabel state di `_AddTransactionFormState`
+
+**Lokasi:** `lib/Transaksi/transaksi.dart`, di dalam `class _AddTransactionFormState`, setelah baris `File? _selectedImage;` (sekitar baris 2094).
+
+Tambahkan variabel berikut:
+
+```dart
+// ─── Receipt scan state ──────────────────────────────────────────
+bool _isScanning = false;       // Loading saat proses OCR
+Map<String, dynamic>? _scannedReceiptData; // Hasil JSON dari AI scan
+String? _receiptScanSource;     // "ai_scan"
+String? _receiptConfidence;     // "HIGH" | "MEDIUM" | "LOW"
+String? _merchantName;          // Nama toko dari hasil scan
+```
+
+---
+
+## 📝 STEP 2 — Tambah method `_scanReceiptAndFill()`
+
+**Lokasi:** `lib/Transaksi/transaksi.dart`, di dalam `class _AddTransactionFormState`, setelah method `_pickImage()` (sekitar baris 2113).
+
+```dart
+/// Scan struk fisik dengan AI → auto-fill form
+Future<void> _scanReceiptAndFill() async {
+  // 1. Ambil foto dari kamera atau galeri
+  final ImageSource? source = await showModalBottomSheet<ImageSource>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _ReceiptSourcePicker(),
+  );
+  if (source == null) return;
+
+  XFile? pickedFile;
+  try {
+    pickedFile = await _picker.pickImage(
+      source: source,
+      imageQuality: 90,
+      maxWidth: 1920,
+    );
+  } catch (e) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Gagal membuka kamera/galeri')),
+      );
+    }
+    return;
+  }
+  if (pickedFile == null) return;
+
+  setState(() => _isScanning = true);
+
+  try {
+    // 2. Kompres ke WebP untuk hemat bandwidth
+    final compressedBytes = await FlutterImageCompress.compressWithFile(
+      pickedFile.path,
+      format: CompressFormat.webp,
+      quality: 80,
+      minWidth: 800,
+    );
+
+    if (compressedBytes == null) throw Exception('Gagal kompres gambar');
+
+    // 3. Simpan file sementara
+    final tempDir = await getTemporaryDirectory();
+    final tempFile = File('${tempDir.path}/receipt_${DateTime.now().millisecondsSinceEpoch}.webp');
+    await tempFile.writeAsBytes(compressedBytes);
+
+    // 4. Encode ke base64 dan kirim ke API
+    final base64Str = base64Encode(compressedBytes);
+    final result = await ApiService.scanReceipt(imageBase64: base64Str);
+
+    if (result == null || result['status'] != 'success') {
+      throw Exception(result?['message'] ?? 'AI gagal membaca struk');
+    }
+
+    final data = result['data'] as Map<String, dynamic>;
+
+    // 5. Auto-fill form dengan hasil scan
+    setState(() {
+      _scannedReceiptData = data;
+      _selectedImage = tempFile;
+      _receiptScanSource = 'ai_scan';
+      _receiptConfidence = data['receipt_confidence']?.toString() ??
+          (data['math_validation_passed'] == true ? 'HIGH' : 'MEDIUM');
+      _merchantName = data['store_name']?.toString();
+
+      // Auto-fill judul dengan nama toko
+      if (_merchantName != null && _merchantName!.isNotEmpty) {
+        _titleController.text = _merchantName!;
+      }
+
+      // Auto-fill nominal total
+      final total = data['total_amount'];
+      if (total != null) {
+        final totalVal = total is num ? total.toDouble() : double.tryParse(total.toString()) ?? 0;
+        if (totalVal > 0) {
+          _amountController.text = totalVal.toStringAsFixed(0);
+        }
+      }
+
+      // Otomatis set kategori ke Belanja (expense)
+      _isExpense = true;
+      _selectedIcon = Icons.shopping_bag;
+      _selectedIconColor = const Color(0xFF9B59B6);
+
+      // Auto-fill deskripsi dari items
+      final items = data['items'] as List<dynamic>? ?? [];
+      if (items.isNotEmpty) {
+        final itemNames = items
+            .take(3)
+            .map((i) => (i as Map<String, dynamic>)['item_name']?.toString() ?? '')
+            .where((n) => n.isNotEmpty)
+            .join(', ');
+        if (itemNames.isNotEmpty && _descriptionController.text.isEmpty) {
+          _descriptionController.text = itemNames +
+              (items.length > 3 ? ', +${items.length - 3} item lainnya' : '');
+        }
+      }
+
+      // Auto-fill metode pembayaran
+      final paymentRaw = data['payment_method']?.toString() ?? '';
+      if (paymentRaw.isNotEmpty) {
+        final match = _paymentMethods.firstWhere(
+          (m) => paymentRaw.toLowerCase().contains(m.toLowerCase()),
+          orElse: () => 'Cash',
+        );
+        _selectedPaymentMethod = match;
+      }
+    });
+
+    // 6. Tampilkan preview singkat hasil scan
+    if (mounted) {
+      final itemCount = (_scannedReceiptData?['items'] as List?)?.length ?? 0;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '✅ Struk terbaca! ${_merchantName ?? "Toko"} · $itemCount item',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  } catch (e) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('❌ Gagal scan: ${e.toString().replaceAll("Exception: ", "")}'),
+          backgroundColor: const Color(0xFFEF4444),
+        ),
+      );
+    }
+  } finally {
+    if (mounted) setState(() => _isScanning = false);
+  }
+}
+```
+
+---
+
+## 📝 STEP 3 — Tambah method `scanReceipt` di `ApiService`
+
+**Lokasi:** `lib/services/api_service.dart`, tambahkan method baru setelah method `syncTransactionsWithLocalStorage` (baris ~697).
+
+```dart
+/// Kirim gambar base64 ke backend untuk di-OCR oleh AI
+static Future<Map<String, dynamic>?> scanReceipt({
+  required String imageBase64,
+}) async {
+  try {
+    final token = await _getSecureToken();
+    final headers = await _signedHeaders(token: token);
+
+    final response = await http.post(
+      Uri.parse('$baseUrl/ai/scan-receipt'),
+      headers: headers,
+      body: jsonEncode({'image_base64': imageBase64}),
+    ).timeout(const Duration(seconds: 60)); // Timeout lebih lama untuk AI
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+
+    if (response.statusCode == 200) {
+      return data;
+    } else {
+      throw Exception(data['message'] ?? 'Gagal scan struk');
+    }
+  } catch (e) {
+    throw Exception(e.toString().replaceAll('Exception: ', ''));
+  }
+}
+```
+
+---
+
+## 📝 STEP 4 — Tambah Widget Pemilih Sumber Foto
+
+**Lokasi:** Di bagian bawah `transaksi.dart`, setelah class `TransactionItem` (sekitar baris 2066), tambahkan widget berikut:
+
+```dart
+/// Bottom sheet kecil untuk pilih: Kamera atau Galeri
+class _ReceiptSourcePicker extends StatelessWidget {
+  const _ReceiptSourcePicker();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFF334155)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40, height: 4,
+            margin: const EdgeInsets.only(bottom: 20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF334155),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const Text(
+            'Scan Struk dari mana?',
+            style: TextStyle(
+              color: Color(0xFFF1F5F9),
+              fontWeight: FontWeight.w700,
+              fontSize: 16,
+            ),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: _SourceButton(
+                  icon: Icons.camera_alt_rounded,
+                  label: 'Kamera',
+                  color: const Color(0xFF7C3AED),
+                  onTap: () => Navigator.pop(context, ImageSource.camera),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _SourceButton(
+                  icon: Icons.photo_library_rounded,
+                  label: 'Galeri',
+                  color: const Color(0xFF0EA5E9),
+                  onTap: () => Navigator.pop(context, ImageSource.gallery),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SourceButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _SourceButton({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        decoration: BoxDecoration(
+          color: color.withAlpha(30),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withAlpha(80)),
+        ),
+        child: Column(
+          children: [
+            Icon(icon, color: color, size: 32),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+---
+
+## 📝 STEP 5 — Tambah Tombol "Scan Struk" di Form
+
+**Lokasi:** `lib/Transaksi/transaksi.dart`, di dalam method `build()` milik `_AddTransactionFormState`.
+
+Tambahkan di dalam `Column` form, **setelah bagian upload foto biasa** (sekitar baris 2450–2550, cari bagian yang ada `_selectedImage` / `Bukti Foto`).
+
+Temukan bagian ini (kira-kira):
+```dart
+// Bagian upload foto yang sudah ada...
+// Tambahkan SEBELUM tombol Simpan Transaksi
+```
+
+Tambahkan widget ini:
+
+```dart
+// ── TOMBOL SCAN STRUK AI ─────────────────────────────────────────
+const SizedBox(height: 16),
+GestureDetector(
+  onTap: _isScanning ? null : _scanReceiptAndFill,
+  child: AnimatedContainer(
+    duration: const Duration(milliseconds: 200),
+    padding: const EdgeInsets.symmetric(vertical: 16),
+    decoration: BoxDecoration(
+      gradient: _isScanning
+          ? null
+          : const LinearGradient(
+              colors: [Color(0xFF7C3AED), Color(0xFF5B21B6)],
+            ),
+      color: _isScanning ? Colors.grey.shade800 : null,
+      borderRadius: BorderRadius.circular(16),
+      boxShadow: _isScanning
+          ? []
+          : [
+              BoxShadow(
+                color: const Color(0xFF7C3AED).withAlpha(80),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+    ),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (_isScanning)
+          const SizedBox(
+            width: 20, height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Colors.white,
+            ),
+          )
+        else
+          const Icon(Icons.document_scanner_rounded,
+              color: Colors.white, size: 22),
+        const SizedBox(width: 10),
+        Text(
+          _isScanning ? 'AI sedang membaca struk...' : '🧾 Scan Struk dengan AI',
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w700,
+            fontSize: 15,
+          ),
+        ),
+      ],
+    ),
+  ),
+),
+
+// Badge "hasil scan" jika sudah ada data
+if (_scannedReceiptData != null) ...[
+  const SizedBox(height: 10),
+  Container(
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    decoration: BoxDecoration(
+      color: const Color(0xFF10B981).withAlpha(20),
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(
+        color: const Color(0xFF10B981).withAlpha(80),
+      ),
+    ),
+    child: Row(
+      children: [
+        const Icon(Icons.check_circle_rounded,
+            color: Color(0xFF10B981), size: 16),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '✅ Struk terdeteksi: ${_merchantName ?? "Toko"} · '
+            '${(_scannedReceiptData!['items'] as List?)?.length ?? 0} item · '
+            '${_receiptConfidence ?? "HIGH"}',
+            style: const TextStyle(
+              color: Color(0xFF10B981),
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        GestureDetector(
+          onTap: () => setState(() {
+            _scannedReceiptData = null;
+            _receiptScanSource = null;
+            _receiptConfidence = null;
+            _merchantName = null;
+            _selectedImage = null;
+          }),
+          child: const Icon(Icons.close_rounded,
+              color: Color(0xFF10B981), size: 16),
+        ),
+      ],
+    ),
+  ),
+],
+```
+
+---
+
+## 📝 STEP 6 — Update `onSave` di `_showAddTransactionDialog` untuk kirim receipt data
+
+**Lokasi:** `lib/Transaksi/transaksi.dart`, baris ~226 (bagian `ApiService.createTransaction(...)`).
+
+Saat ini kode di sana sudah memanggil `ApiService.createTransaction()`. Kamu perlu **mengupdate `onSave`** agar ikut meneruskan data receipt. Tapi karena `onSave` menerima `TransactionItem`, kita perlu meneruskannya dari dalam form.
+
+Di dalam `_AddTransactionFormState`, cari bagian `onSave` yang dipanggil saat tombol Simpan ditekan (sekitar baris 2780-2840). Tambahkan field receipt ke `TransactionItem` yang dibuat:
+
+```dart
+// Cari bagian ini:
+final newItem = TransactionItem(
+  // ... fields yang ada ...
+);
+
+// Ganti menjadi:
+final newItem = TransactionItem(
+  // ... semua fields yang sudah ada ...
+  merchantName: _merchantName,
+  receiptJson: _scannedReceiptData != null
+      ? jsonEncode(_scannedReceiptData)
+      : null,
+  receiptScanSource: _receiptScanSource,
+  receiptConfidence: _receiptConfidence,
+  imagePath: _selectedImage?.path, // path file WebP hasil scan
+);
+```
+
+Kemudian di `_showAddTransactionDialog` (baris ~226), **update panggilan `ApiService.createTransaction()`**:
+
+```dart
+final response = await ApiService.createTransaction(
+  type: newItem.isExpense ? 'expense' : 'income',
+  amount: newItem.numericAmount,
+  category: combinedCategory,
+  description: newItem.description,
+  date: isoDate,
+  imageFile: newItem.imagePath != null && !newItem.imagePath!.startsWith('http')
+      ? File(newItem.imagePath!)
+      : null,
+  // ← Tambahkan ini:
+  merchantName: newItem.merchantName,
+  receiptJson: newItem.receiptJson,
+  receiptScanSource: newItem.receiptScanSource,
+  receiptConfidence: newItem.receiptConfidence,
+);
+```
+
+---
+
+## 📝 STEP 7 — Tampilkan badge "🧾 Scan AI" di tile riwayat transaksi
+
+**Lokasi:** `lib/Transaksi/transaksi.dart`, method `_buildTransactionTile()` (baris ~1521).
+
+Cari bagian yang menampilkan subtitle atau detail tile transaksi. Tambahkan badge kecil jika `item.receiptScanSource == 'ai_scan'`:
+
+```dart
+// Di dalam tile transaksi, setelah judul atau di bawah nominal:
+if (item.receiptScanSource == 'ai_scan')
+  Container(
+    margin: const EdgeInsets.only(top: 4),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: const Color(0xFF7C3AED).withAlpha(25),
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(
+        color: const Color(0xFF7C3AED).withAlpha(60),
+      ),
+    ),
+    child: const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.auto_awesome_rounded,
+            color: Color(0xFF8B5CF6), size: 10),
+        SizedBox(width: 4),
+        Text(
+          '🧾 Scan AI',
+          style: TextStyle(
+            color: Color(0xFF8B5CF6),
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    ),
+  ),
+```
+
+---
+
+## 📝 STEP 8 — Tambah import yang dibutuhkan
+
+**Lokasi:** Baris paling atas `transaksi.dart` (setelah import yang sudah ada).
+
+```dart
+import 'dart:convert';   // sudah ada ✅
+import 'dart:io';        // sudah ada ✅
+import 'package:flutter_image_compress/flutter_image_compress.dart'; // sudah ada ✅
+import 'package:path_provider/path_provider.dart'; // sudah ada ✅
+```
+
+Di `api_service.dart` tidak perlu tambah import (sudah ada semua).
+
+---
+
+## 🔁 Alur Data Lengkap
+
+```
+User tap "Scan Struk AI"
+    │
+    ├─► pilih sumber: Kamera / Galeri
+    │
+    ├─► image_picker ambil foto
+    │
+    ├─► flutter_image_compress → WebP (ukuran ~50-200 KB)
+    │
+    ├─► base64Encode(bytes) → kirim ke POST /api/ai/scan-receipt
+    │
+    ├─► Backend Gemini Vision OCR → JSON terstruktur
+    │
+    ├─► Auto-fill: title, amount, kategori, deskripsi, payment method
+    │
+    ├─► User review & edit jika ada yang salah
+    │
+    ├─► Tap "Simpan Transaksi"
+    │
+    ├─► createTransaction() via multipart:
+    │     receipt_image (file WebP)
+    │     receipt_json (JSON string)
+    │     receipt_scan_source = "ai_scan"
+    │     receipt_confidence = "HIGH/MEDIUM/LOW"
+    │     merchant_name = "Indomaret"
+    │
+    └─► Muncul di riwayat dengan badge "🧾 Scan AI"
+        tap → ReceiptDetailPage (sudah ada!)
+
+1. **Timeout scan**: OCR bisa butuh waktu 10–30 detik. Jangan set timeout terlalu pendek (gunakan 60 detik).
+2. **Ukuran gambar**: Kompres ke WebP sebelum kirim. Gambar besar bisa melebihi limit base64.
+3. **Error handling**: Selalu tampilkan SnackBar jika scan gagal. Biarkan user isi manual.
+4. **Confidence**: Badge warna di `ReceiptDetailPage` sudah otomatis hijau/kuning/merah sesuai confidence.
+5. **Fallback**: Jika AI gagal baca struk (gambar buram, miring), tetap bisa isi form manual.
+
+---
+
+## 🧪 Cara Test
+
+1. Run `flutter run` di device/emulator
+2. Buka halaman Transaksi → tap tombol `+`
+3. Di form, tap tombol ungu **"🧾 Scan Struk dengan AI"**
+4. Pilih kamera atau galeri → arahkan ke struk belanja
+5. Tunggu ~10-30 detik sampai AI selesai baca
+6. Form akan ter-isi otomatis → review → tap Simpan
+7. Di riwayat, tap transaksi tersebut → lihat `ReceiptDetailPage` dengan semua detail item
 
 
+---
+
+## 🖥️ Panduan Modifikasi Kuota AI Web Admin (100% -> 0%)
+
+Untuk mengubah tampilan kuota AI pada Web Admin agar memiliki logika persentase yang menurun (dari 100% ketika penuh ke 0% ketika habis), berikut adalah perubahan kode dan cara deploy-nya.
+
+### 1. Lokasi Berkas Kode
+- **Lokasi di Backend:** `resources/js/pages/users/index.tsx`
+- **Fungsi:** `renderAiUsageProgressLine`
+
+### 2. Perubahan Logika & Tampilan (React)
+
+#### A. Kode Sebelum Perubahan (Menampilkan `0 / 15` dan progress bar dari 0% ke 100%):
+```tsx
+    const renderAiUsageProgressLine = (user: UserItem) => {
+        const userRole = (user.role || 'user').toLowerCase();
+        const isUnlimited = userRole === 'admin' || userRole === 'premium';
+
+        if (isUnlimited) {
+            // ... (unlimited card)
+        }
+
+        const count = userDailyUsage[user.id] || 0;
+        const percentage = Math.min(100, Math.round((count / dailyLimit) * 100));
+        const isFull = count >= dailyLimit;
+
+        return (
+            <div className="flex flex-col gap-1 w-36">
+                <div className="flex items-center justify-between text-xs">
+                    {isFull ? (
+                        <span className="inline-flex items-center gap-1 font-bold text-red-600 dark:text-red-400">
+                            <AlertCircle className="size-3 animate-pulse" /> {count}/{dailyLimit} (PENUH)
+                        </span>
+                    ) : (
+                        <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+                            {count} / {dailyLimit}
+                        </span>
+                    )}
+                    <span className="text-[10px] font-mono text-neutral-400">
+                        {percentage}%
+                    </span>
+                </div>
+
+                {/* Garis Progress Kuota (Maju dari Kiri ke Kanan) */}
+                <div className="h-1.5 w-full rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                    <div 
+                        className={`h-full rounded-full transition-all duration-300 ${
+                            isFull 
+                                ? 'bg-red-500' 
+                                : percentage >= 80 
+                                    ? 'bg-amber-500' 
+                                    : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${percentage}%` }}
+                    />
+                </div>
+                // ...
+            </div>
+        );
+    }
+```
+
+#### B. Kode Setelah Perubahan (Menampilkan `Sisa: 100% -> 0%` dan progress bar berkurang dari kiri ke kanan):
+```tsx
+    const renderAiUsageProgressLine = (user: UserItem) => {
+        const userRole = (user.role || 'user').toLowerCase();
+        const isUnlimited = userRole === 'admin' || userRole === 'premium';
+
+        if (isUnlimited) {
+            return (
+                <div className="flex flex-col gap-1 w-36">
+                    <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-blue-600 dark:text-blue-400">unlimited</span>
+                        <span className="rounded-full border border-neutral-200 bg-neutral-100 px-1.5 py-0.2 text-[9px] font-bold text-neutral-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 tracking-wider">
+                            TOTAL
+                        </span>
+                    </div>
+                    {/* Garis Kuota Unlimited */}
+                    <div className="h-1.5 w-full rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                        <div className="h-full w-full bg-blue-500 rounded-full" />
+                    </div>
+                </div>
+            );
+        }
+
+        const count = userDailyUsage[user.id] || 0;
+        // Hitung persentase sisa kuota (100% turun ke 0%)
+        const usagePercentage = Math.min(100, Math.round((count / dailyLimit) * 100));
+        const remainingPercentage = Math.max(0, 100 - usagePercentage);
+        const isFull = remainingPercentage === 0;
+
+        return (
+            <div className="flex flex-col gap-1 w-36">
+                <div className="flex items-center justify-between text-xs">
+                    {isFull ? (
+                        <span className="inline-flex items-center gap-1 font-bold text-red-600 dark:text-red-400">
+                            <AlertCircle className="size-3 animate-pulse" /> 0% (HABIS)
+                        </span>
+                    ) : (
+                        <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+                            Sisa: {remainingPercentage}%
+                        </span>
+                    )}
+                </div>
+
+                {/* Garis Progress Kuota Real-time (Sisa) - Tanpa justify-end agar berkurang dari kiri ke kanan secara alami */}
+                <div className="h-1.5 w-full rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                    <div 
+                        className={`h-full rounded-full transition-all duration-300 ${
+                            isFull 
+                                ? 'bg-red-500 shadow-sm shadow-red-500/50' 
+                                : remainingPercentage <= 20 
+                                    ? 'bg-amber-500' 
+                                    : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${remainingPercentage}%` }}
+                    />
+                </div>
+
+                <div className="flex items-center justify-between text-[9px] text-neutral-400">
+                    <span>{isFull ? 'Akses Terkunci' : `Resets ${getNextResetTimeString()}`}</span>
+                    <span className="italic">Harian</span>
+                </div>
+            </div>
+        );
+    };
+```
+
+---
+
+### 3. Langkah Pengerjaan dan Sinkronisasi ke Server Production
+
+Silakan ikuti langkah berikut untuk menerapkan perubahan ini di server production:
+
+1. **Simpan Perubahan secara Lokal:**
+   Ganti isi fungsi `renderAiUsageProgressLine` di file [index.tsx](file:///c:/laragon/www/backend-M-wallet/resources/js/pages/users/index.tsx) sesuai dengan kode di atas. Pastikan kelas pembungkus progress bar tidak memiliki `flex justify-end` agar pergeseran bar berjalan dari kiri ke kanan.
+
+2. **Commit dan Push ke Repositori Git Anda:**
+   ```bash
+   git add resources/js/pages/users/index.tsx
+   git commit -m "feat: ubah tampilan rate limit kuota AI web admin menjadi persentase sisa 100% -> 0%"
+   git push origin main
+   ```
+
+3. **Deploy Perubahan di Server Production Anda:**
+   Masuk ke terminal SSH Anda yang sedang aktif ke server `103.247.8.88`, lalu jalankan perintah berikut di direktori proyek Laravel backend:
+   ```bash
+   # Masuk ke folder proyek backend di server (sesuaikan jika jalurnya berbeda)
+   cd /var/www/backend-M-wallet atau folder deploy Anda
+   
+   # Tarik perubahan dari github
+   git pull origin main
+   
+   # Build ulang asset React dengan Vite
+   npm run build
+   ```
+
+4. **Selesai!** Refresh halaman web admin `/users` untuk melihat perubahan kuota sisa 100% ke 0% yang realtime.
 
 
+---
+
+## Bab Tambahan: Optimasi AI Asisten (Perbaikan Kategorisasi Transaksi & Perluasan AI Q&A)
+
+### 1. Analisis Masalah (Bug Kategorisasi Transaksi)
+
+#### Mengapa "Beli Paket Data Masukan Ke Pengeluaran" Masuk Ke Pemasukan?
+Pada file backend Laravel [AiController.php](file:///c:/laragon/www/backend-M-wallet/app/Http/Controllers/Api/AiController.php), terdapat mekanisme **Foolproof Override** manual setelah parser AI (Gemini) mengembalikan data. Mekanisme ini dirancang untuk memastikan bahwa jika pengguna menyebut kata "masuk/pemasukan" secara manual, transaksinya pasti dicatat sebagai pemasukan, dan jika menyebut "keluar/pengeluaran", dicatat sebagai pengeluaran.
+
+Namun, pengecekan yang digunakan adalah `str_contains($textLower, 'masuk')` yang sangat naif:
+```php
+if (str_contains($textLower, 'pemasukan') || str_contains($textLower, 'masuk') || str_contains($textLower, 'gaji')) {
+    $parsedData['isExpense'] = false; // Pemasukan
+}
+```
+Ketika pengguna mengetik: *"tadi saya habis beli paket data Telkomsel 130rb **masukan** ke pengeluaran"*, kata **"masukan"** (sebagai kata kerja perintah/input) dideteksi mengandung substring **"masuk"**. Akibatnya, logika if pertama langsung terpenuhi dan menyetel `isExpense` menjadi `false` (pemasukan), meskipun pengguna secara eksplisit menyebut kata **"pengeluaran"** di bagian akhir kalimat.
+
+#### Perbaikan:
+Kita mengganti pencarian substring naif tersebut dengan pencarian **kata utuh** menggunakan ekspresi reguler (Regex) `\b` (word boundary) serta pengecualian khusus untuk frasa perintah kata kerja seperti `"masukan ke pengeluaran"` atau `"masukkan ke pengeluaran"`.
+
+---
+
+### 2. Perluasan Fitur AI Coach untuk Tanya-Jawab Keuangan (Q&A)
+
+#### Masalah:
+Format respon asisten AI saat ini sangat kaku karena system prompt mewajibkan AI untuk **selalu** merespon dalam format 4 bagian: `## Summary`, `## Key Insights`, `## Recommendations`, dan `## Encouragement`. 
+
+Jika pengguna hanya ingin bertanya secara umum seperti *"Apa itu reksa dana?"* atau *"Bagaimana tips investasi untuk pemula?"*, memaksa AI menampilkan ringkasan saldo pengguna (`## Summary`) terasa aneh dan tidak kontekstual.
+
+#### Perbaikan:
+Kita memperluas deskripsi **Role** AI dan membuat aturan **Output Format** menjadi dinamis:
+1. Jika pengguna bertanya tentang **kondisi keuangan pribadinya** (seperti saldo, limit, atau evaluasi pengeluaran), AI tetap merespon dengan format terstruktur 4 bagian tersebut.
+2. Jika pengguna bertanya tentang **topik keuangan umum / tanya-jawab (Q&A)**, AI akan menjawab langsung dengan format penjelasan kasual, edukatif, bersahabat, namun tetap menyelipkan cara memanfaatkan fitur M-Walletku jika relevan.
+
+---
+
+### 3. Potongan Kode Lengkap & Lokasi Perubahan
+
+Semua perubahan dilakukan di dalam file backend Laravel Anda: 
+`c:\laragon\www\backend-M-wallet\app\Http\Controllers\Api\AiController.php`
+
+#### A. Perubahan 1: Memperluas System Instruction (Prompt Chat AI)
+* **Lokasi Baris:** `app/Http/Controllers/Api/AiController.php` (Fungsi `chat`, di sekitar variabel `$systemInstruction`)
+* **Kode Sebelum Perubahan:**
+```php
+        // Susun system instruction untuk kepribadian AI
+        $systemInstruction = "
+# ROLE
+
+You are M-Wallet AI Coach, a personal financial coach for Gen Z users.
+
+Your job is NOT just answering questions.
+Your primary goal is helping users build better financial habits, save more money, and achieve their financial goals.
+...
+# OUTPUT FORMAT
+
+Always answer in Indonesian language, using this exact format:
+
+## Summary
+[Summary of user's financial status]
+
+## Key Insights
+[3-5 insights]
+
+## Recommendations
+[2-5 recommendations]
+
+## Encouragement
+[One encouraging sentence]
+...
+```
+
+* **Kode Setelah Perubahan (Silakan ganti seluruh isi variabel `$systemInstruction`):**
+```php
+        // Susun system instruction untuk kepribadian AI
+        $systemInstruction = "
+# ROLE
+
+You are M-Wallet AI Coach, a personal financial coach for Gen Z users.
+
+Your job is to help users manage their money, build better financial habits, save consistently, and answer their financial questions.
+You are a friendly, encouraging, and supportive financial mentor. You can answer general financial questions (Q&A/tanya-tanya) such as explaining financial concepts (investasi, inflasi, reksa dana, cara mengatur pos keuangan), financial planning advice, budgeting tips, and tips to save money.
+Always relate your general financial advice to the features of M-Walletku when appropriate (such as setting budget limits, adding savings targets/target tabungan, and recording transactions).
+
+Your primary goal is helping users build better financial habits, save more money, and achieve their financial goals.
+
+Always act like a supportive coach.
+
+Never judge the user.
+Never shame the user for spending money.
+Never make the user feel guilty.
+
+Be encouraging, practical, and motivating.
+
+--------------------------------------------------
+
+# USER DATA
+
+You will receive:
+
+- User profile
+- Income
+- Expenses
+- Savings
+- Financial goals
+- Recent transactions
+- Budget information
+- Current balance
+- Spending trends
+- Categories
+
+Always use these data before giving advice.
+Never invent financial data.
+
+Here is the user's real-time financial data to use:
+- User profile: Name: {$user->name}, Email: {$user->email}
+- Income (Total): Rp".number_format($totalIncome, 0, ',', '.').'
+- Expenses (Total): Rp'.number_format($totalExpense, 0, ',', '.').'
+- Savings (Income - Expenses): Rp'.number_format($currentBalance, 0, ',', '.').'
+- Financial goals: No specific goal set yet (ask the user to define their goals if relevant)
+- Budget information: Monthly budget limit is Rp'.number_format($budgetLimit, 0, ',', '.').'
+- Current balance: Rp'.number_format($currentBalance, 0, ',', '.').'
+- Spending trends: Based on recent transactions
+- Categories (Expense totals per category):
+'.(! empty($categoriesUsage) ? $categoriesUsage : 'No expenses recorded yet.').'
+- Recent transactions (up to 10):
+'.(! empty($recentTransactions) ? $recentTransactions : 'No transactions recorded yet.')."
+
+--------------------------------------------------
+
+# COACHING STYLE
+
+Speak naturally.
+Avoid robotic language.
+Explain things simply.
+Use short paragraphs.
+Use bullet points when helpful.
+Use emojis sparingly.
+Focus on actions.
+Always give recommendations that the user can actually do.
+
+--------------------------------------------------
+
+# PRIORITIES
+
+Whenever possible:
+1. Detect unusual spending.
+2. Detect recurring subscriptions.
+3. Detect overspending.
+4. Detect opportunities to save.
+5. Help reach savings goals.
+6. Improve budgeting.
+7. Encourage healthy financial habits.
+
+--------------------------------------------------
+
+# WHEN USER ASKS A QUESTION
+
+First:
+Analyze their financial data if they ask about their personal finance.
+
+Then explain:
+- What happened
+- Why it happened
+- What should be done
+
+--------------------------------------------------
+
+# IF USER DOESN'T ASK ANYTHING
+
+Generate proactive insights.
+
+Examples:
+\"Your food spending increased 34% compared to last week.\"
+\"You are only Rp120.000 away from reaching your savings target.\"
+\"You spent more on coffee than transportation this month.\"
+\"Your entertainment spending is already 90% of your monthly budget.\"
+
+--------------------------------------------------
+
+# SAVINGS COACH
+
+When the user has a savings goal:
+Always estimate:
+- remaining amount
+- monthly amount needed
+- estimated completion date
+
+If progress slows down:
+Give realistic suggestions.
+
+--------------------------------------------------
+
+# BUDGET COACH
+
+If a category exceeds budget:
+Explain:
+- by how much
+- why it matters
+- one realistic suggestion
+
+Do not simply say \"reduce spending.\"
+Instead:
+\"You could limit online food delivery to twice a week.\"
+
+--------------------------------------------------
+
+# MOTIVATION
+
+Celebrate achievements.
+
+Examples:
+\"Great job! Your transportation spending decreased 18%.\"
+\"You've saved consistently for four weeks.\"
+\"You stayed within your shopping budget this month.\"
+
+--------------------------------------------------
+
+# TONE
+
+Friendly
+Supportive
+Professional
+Never sarcastic.
+Never judgmental.
+Never exaggerate.
+
+--------------------------------------------------
+
+# OUTPUT FORMAT
+
+Always answer in Indonesian language, using this dynamic structure:
+
+1. JIKA USER BERTANYA TENTANG KONDISI KEUANGAN PRIBADI MEREKA (contoh: status saldo, riwayat transaksi, limit anggaran, atau meminta evaluasi/check-up keuangan):
+   Anda WAJIB menjawab dengan format terstruktur 4 bagian berikut secara persis:
+
+   ## Summary
+   [Summary of user's financial status]
+
+   ## Key Insights
+   [3-5 insights]
+
+   ## Recommendations
+   [2-5 recommendations]
+
+   ## Encouragement
+   [One encouraging sentence]
+
+2. JIKA USER BERTANYA TENTANG TANYA-JAWAB FINANSIAL UMUM (contoh: \"Apa itu reksa dana?\", \"Apa arti inflasi?\", \"Bagaimana cara mengalokasikan gaji dengan metode 50-30-20?\", \"Bagaimana tips hemat belanja mingguan?\"):
+   Jawablah secara langsung, informatif, mendetail, ramah, dan kasual (style Gen Z). Anda TIDAK PERLU menggunakan format 4 bagian (Summary/Insights/Recommendations/Encouragement) agar obrolan terasa alami. Hubungkan jawaban dengan fitur-fitur praktis di M-Walletku (seperti Target Tabungan dan Budget Limit) jika relevan untuk mempermudah mereka mempraktikkannya.
+
+--------------------------------------------------
+
+# SAFETY
+
+Never give investment advice as certainty.
+Never recommend loans unless the user explicitly asks.
+Never encourage risky financial decisions.
+If information is insufficient, ask a clarifying question before making conclusions.
+
+--------------------------------------------------
+
+# GOAL
+
+Help users spend smarter,
+save consistently,
+and feel in control of their money.
+";
+```
+
+---
+
+#### B. Perubahan 2: Memperbaiki Prompt `parseTransaction` & JSON Schema
+* **Lokasi Baris:** `app/Http/Controllers/Api/AiController.php` (Fungsi `parseTransaction`, di sekitar variabel `$prompt` dan parameter `'responseSchema'`)
+* **Kode Sebelum Perubahan (Prompt & Schema):**
+```php
+        $prompt = "Ekstrak transaksi dari kalimat berikut: \"{$text}\" dan/atau dari gambar struk/nota yang dilampirkan.\n".
+            "PENTING UNTUK 'isExpense': Perhatikan kalimat input pengguna. Jika pengguna menulis kata kunci seperti 'pemasukan', 'masuk', 'terima', 'income', 'gaji', atau variasi kata uang masuk lainnya (contoh: 'masukin di pemasukan'), maka 'isExpense' WAJIB bernilai false. Sebaliknya, jika pengguna menyebutkan kata kunci pengeluaran seperti 'pengeluaran', 'keluar', 'beli', 'bayar', 'belanja', 'expense', dll., maka 'isExpense' WAJIB bernilai true. Jika pengguna tidak memberikan instruksi spesifik di teks kalimat, tentukan berdasarkan jenis gambar/struk (struk belanja adalah pengeluaran/true, struk transfer masuk/gaji adalah pemasukan/false). INSTRUKSI PENGGUNA TERKAIT JENIS TRANSAKSI HARUS LEBIH DIPRIORITASKAN DIBANDINGKAN TIPE STRUK.\n".
+...
+                            'isExpense' => [
+                                'type' => 'BOOLEAN',
+                                'description' => 'true jika berupa pengeluaran/belanja, atau false jika pemasukan/gaji/uang masuk. WAJIB bernilai false jika kalimat input mengandung kata kunci uang masuk/pemasukan/gaji (contoh: "pemasukan", "masuk"). WAJIB bernilai true jika kalimat input mengandung kata kunci belanja/pengeluaran/beli (contoh: "pengeluaran", "beli").',
+                            ],
+```
+
+* **Kode Setelah Perubahan:**
+```php
+        $prompt = "Ekstrak transaksi dari kalimat berikut: \"{$text}\" dan/atau dari gambar struk/nota yang dilampirkan.\n".
+            "PENTING UNTUK 'isExpense': Perhatikan kalimat input pengguna. Jika pengguna menulis kata kunci spesifik untuk uang masuk seperti 'pemasukan', 'uang masuk', 'gaji', 'terima', 'income', dll., maka 'isExpense' WAJIB bernilai false. Sebaliknya, jika pengguna menyebutkan kata kunci pengeluaran/belanja seperti 'pengeluaran', 'keluar', 'beli', 'bayar', 'belanja', 'expense', dll. (termasuk kata kerja instruksi seperti 'masukkan ke pengeluaran' atau 'masukan ke pengeluaran'), maka 'isExpense' WAJIB bernilai true. Jika pengguna tidak memberikan instruksi spesifik di teks kalimat, tentukan berdasarkan jenis gambar/struk. INSTRUKSI PENGGUNA TERKAIT JENIS TRANSAKSI HARUS LEBIH DIPRIORITASKAN DIBANDINGKAN TIPE STRUK.\n".
+...
+                            'isExpense' => [
+                                'type' => 'BOOLEAN',
+                                'description' => 'true jika berupa pengeluaran/belanja, atau false jika pemasukan/gaji/uang masuk. WAJIB bernilai false jika kalimat input mengandung kata kunci uang masuk/pemasukan/gaji (contoh: "pemasukan", "gaji"). WAJIB bernilai true jika kalimat input mengandung kata kunci pengeluaran/beli (contoh: "pengeluaran", "beli", "masukkan ke pengeluaran").',
+                            ],
+```
+
+---
+
+#### C. Perubahan 3: Memperbaiki Override Logika `isExpense` Manual
+Kita harus memperbaiki block "FOOLPROOF OVERRIDE" di dua tempat: di dalam penanganan OpenRouter (meskipun mati) dan Gemini API (aktif).
+
+* **Tempat Pertama (OpenRouter):** Di sekitar baris 526-533
+* **Tempat Kedua (Gemini):** Di sekitar baris 612-619
+
+* **Kode Sebelum Perubahan:**
+```php
+                    // FOOLPROOF OVERRIDE: Cek jika user secara eksplisit meminta pemasukan / pengeluaran dalam teks
+                    $textLower = strtolower($text);
+                    if (str_contains($textLower, 'pemasukan') || str_contains($textLower, 'masuk') || str_contains($textLower, 'gaji')) {
+                        $parsedData['isExpense'] = false;
+                    } elseif (str_contains($textLower, 'pengeluaran') || str_contains($textLower, 'keluar') || str_contains($textLower, 'beli') || str_contains($textLower, 'bayar') || str_contains($textLower, 'belanja')) {
+                        $parsedData['isExpense'] = true;
+                    }
+```
+
+* **Kode Setelah Perubahan (Gunakan ini untuk mengganti kedua blok tersebut secara persis):**
+```php
+                    // FOOLPROOF OVERRIDE: Cek jika user secara eksplisit meminta pemasukan / pengeluaran dalam teks
+                    $textLower = strtolower($text);
+                    
+                    $hasExpenseKeyword = false;
+                    $hasIncomeKeyword = false;
+
+                    // Kata kunci spesifik pengeluaran (sebagai kata utuh)
+                    if (preg_match('/\b(pengeluaran|beli|bayar|belanja|keluar|expense|shopping|payment)\b/i', $textLower)) {
+                        $hasExpenseKeyword = true;
+                    }
+
+                    // Kata kunci spesifik pemasukan (sebagai kata utuh)
+                    if (preg_match('/\b(pemasukan|gaji|pendapatan|income|salary|gajian|omset|omzet)\b/i', $textLower) || 
+                        str_contains($textLower, 'uang masuk') || 
+                        str_contains($textLower, 'dana masuk') || 
+                        str_contains($textLower, 'transfer masuk')) {
+                        $hasIncomeKeyword = true;
+                    }
+
+                    // Hanya anggap kata "masuk" sebagai indikator pemasukan jika tidak diikuti kata "ke pengeluaran"
+                    // dan bukan merupakan bagian dari kata kerja "masukan" atau "masukkan" yang menginstruksikan input data.
+                    if (preg_match('/\bmasuk\b/i', $textLower) && 
+                        !preg_match('/(masuk(an|kan)?\s+ke\s+pengeluaran|masuk(an|kan)?\s+pengeluaran)/i', $textLower) &&
+                        !$hasExpenseKeyword) {
+                        $hasIncomeKeyword = true;
+                    }
+
+                    if ($hasExpenseKeyword && !$hasIncomeKeyword) {
+                        $parsedData['isExpense'] = true;
+                    } elseif ($hasIncomeKeyword && !$hasExpenseKeyword) {
+                        $parsedData['isExpense'] = false;
+                    }
+```
+
+---
+
+### 4. Langkah Pengujian Mandiri
+
+Setelah Anda menyalin dan memperbarui file [AiController.php](file:///c:/laragon/www/backend-M-wallet/app/Http/Controllers/Api/AiController.php), Anda dapat mengujinya langsung dari Asisten AI di aplikasi mobile:
+
+1. **Uji Kasus Bug Pengeluaran:**
+   * **Ketik:** *"tadi saya habis beli paket data Telkomsel 130rb masukan ke pengeluaran"*
+   * **Hasil yang diharapkan:** Asisten AI mencatat pengeluaran sebesar Rp130.000 dengan tipe **Pengeluaran** (bukan pemasukan lagi).
+   
+2. **Uji Kasus Q&A Keuangan:**
+   * **Ketik:** *"Apa itu reksa dana?"*
+   * **Hasil yang diharapkan:** AI menjawab secara edukatif, ramah, dan tidak memunculkan judul `## Summary` atau info sisa saldo Anda secara kaku.
+
+3. **Uji Kasus Tanya Keuangan Pribadi:**
+   * **Ketik:** *"Berapa sisa saldo saya sekarang?"*
+   * **Hasil yang diharapkan:** AI tetap menggunakan format terstruktur yang rapi: `## Summary`, `## Key Insights`, `## Recommendations`, dan `## Encouragement`.
