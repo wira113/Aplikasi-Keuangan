@@ -8,6 +8,7 @@ import '../Login/login.dart';
 import '../services/api_service.dart';
 import '../main.dart'; // Import isDarkModeNotifier
 import '../responsive_helper.dart';
+import '../language(l10n)/app_localizations.dart';
 import 'account.dart'; // Import halaman Akun Saya
 import 'limit_anggaran.dart'; // Import halaman Limit Anggaran
 import 'notifikasi_settings_page.dart';
@@ -80,9 +81,86 @@ class _ProfilePageState extends State<ProfilePage> {
     });
   }
 
+  void _showLanguageBottomSheet(BuildContext context, bool isDarkMode) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDarkMode ? const Color(0xFF13223C) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final currentLangCode = languageNotifier.value.languageCode;
+        final Color textColor = isDarkMode ? Colors.white : const Color(0xFF021B37);
+
+        return Container(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.language_outlined, color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C)),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Pilih Bahasa / Language',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: textColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close, color: textColor),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: const Text('🇮🇩', style: TextStyle(fontSize: 24)),
+                title: Text('Bahasa Indonesia', style: TextStyle(color: textColor, fontWeight: FontWeight.w600)),
+                trailing: currentLangCode == 'id'
+                    ? const Icon(Icons.check_circle, color: Color(0xFF2ECC71))
+                    : null,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  languageNotifier.value = const Locale('id');
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString('app_language', 'id');
+                },
+              ),
+              Divider(color: isDarkMode ? Colors.white12 : Colors.black12),
+              ListTile(
+                leading: const Text('🇬🇧', style: TextStyle(fontSize: 24)),
+                title: Text('English (Bahasa Inggris)', style: TextStyle(color: textColor, fontWeight: FontWeight.w600)),
+                trailing: currentLangCode == 'en'
+                    ? const Icon(Icons.check_circle, color: Color(0xFF2ECC71))
+                    : null,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  languageNotifier.value = const Locale('en');
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString('app_language', 'en');
+                },
+              ),
+              const SizedBox(height: 16),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final double statusBarHeight = MediaQuery.of(context).padding.top;
+    final l10n = AppLocalizations.of(context);
 
     return ValueListenableBuilder<bool>(
       valueListenable: isDarkModeNotifier,
@@ -290,8 +368,8 @@ class _ProfilePageState extends State<ProfilePage> {
                             children: [
                               _buildProfileMenuItem(
                                 icon: Icons.person_outline,
-                                title: 'Akun Saya',
-                                subtitle: 'Informasi data pribadi terdaftar',
+                                title: l10n?.myAccountTitle ?? 'Akun Saya',
+                                subtitle: l10n?.myAccountSubtitle ?? 'Informasi data pribadi terdaftar',
                                 onTap: () async {
                                   final result = await Navigator.push(
                                     context,
@@ -323,8 +401,8 @@ class _ProfilePageState extends State<ProfilePage> {
                               Divider(height: 1, color: dividerColor, indent: 56),
                               _buildProfileMenuItem(
                                 icon: Icons.notifications_none_outlined,
-                                title: 'Notifikasi',
-                                subtitle: 'Pengaturan info dan pemberitahuan',
+                                title: l10n?.notificationTitle ?? 'Notifikasi',
+                                subtitle: l10n?.notificationSubtitle ?? 'Pengaturan info dan pemberitahuan',
                                 onTap: () {
                                   Navigator.push(
                                     context,
@@ -336,18 +414,27 @@ class _ProfilePageState extends State<ProfilePage> {
                                 isDarkMode: isDarkMode,
                               ),
                               Divider(height: 1, color: dividerColor, indent: 56),
-                              _buildProfileMenuItem(
-                                icon: Icons.language_outlined,
-                                title: 'Pilih Bahasa',
-                                subtitle: 'Bahasa Indonesia',
-                                onTap: () {},
-                                isDarkMode: isDarkMode,
+                              ValueListenableBuilder<Locale>(
+                                valueListenable: languageNotifier,
+                                builder: (context, currentLocale, child) {
+                                  final String langSubtitle = currentLocale.languageCode == 'en'
+                                      ? 'English (Bahasa Inggris)'
+                                      : 'Bahasa Indonesia';
+
+                                  return _buildProfileMenuItem(
+                                    icon: Icons.language_outlined,
+                                    title: l10n?.selectLanguageTitle ?? 'Pilih Bahasa',
+                                    subtitle: langSubtitle,
+                                    onTap: () => _showLanguageBottomSheet(context, isDarkMode),
+                                    isDarkMode: isDarkMode,
+                                  );
+                                },
                               ),
                               Divider(height: 1, color: dividerColor, indent: 56),
                               _buildProfileMenuItem(
                                 icon: Icons.dark_mode_outlined,
-                                title: 'Tampilan',
-                                subtitle: isDarkMode ? 'Mode Gelap' : 'Mode Terang',
+                                title: l10n?.appearanceTitle ?? 'Tampilan',
+                                subtitle: isDarkMode ? (l10n?.darkMode ?? 'Mode Gelap') : (l10n?.lightMode ?? 'Mode Terang'),
                                 trailing: IgnorePointer(
                                   child: Switch(
                                     value: isDarkMode,
@@ -367,7 +454,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               Divider(height: 1, color: dividerColor, indent: 56),
                               _buildProfileMenuItem(
                                 icon: Icons.security_outlined,
-                                title: 'Status Keamanan',
+                                title: l10n?.securityStatusTitle ?? 'Status Keamanan',
                                 subtitle: 'Perlindungan akun aktif',
                                 trailing: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -375,9 +462,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                     color: const Color(0xFF2ECC71).withAlpha(30),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
-                                  child: const Text(
-                                    'Aman',
-                                    style: TextStyle(
+                                  child: Text(
+                                    l10n?.securitySafe ?? 'Aman',
+                                    style: const TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
                                       color: Color(0xFF2ECC71),
@@ -422,9 +509,9 @@ class _ProfilePageState extends State<ProfilePage> {
                               color: Color(0xFFE74C3C),
                               size: 20,
                             ),
-                            label: const Text(
-                              'Keluar Akun',
-                              style: TextStyle(
+                            label: Text(
+                              l10n?.logoutTitle ?? 'Keluar Akun',
+                              style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.bold,
                                 color: Color(0xFFE74C3C),

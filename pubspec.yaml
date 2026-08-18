@@ -30,6 +30,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.2
   flutter_native_splash: ^2.4.0
   google_sign_in: ^6.2.1
   flutter_facebook_auth: ^6.1.0
@@ -48,6 +51,7 @@ dependencies:
   url_launcher: ^6.3.2
   flutter_image_compress: ^2.3.0
   path_provider: ^2.1.4
+  encrypt: ^5.0.3
 
 dev_dependencies:
   flutter_test:
@@ -69,11 +73,14 @@ flutter_native_splash:
   color: "#03254C"
   image: assets/Logo/m_walletku_logo.png
   android_12:
-    image: assets/Logo/m_walletku_clean.png
     color: "#03254C"
+    image: assets/Logo/m_walletku_logo.png
+    icon_background_color: "#03254C"
+
 
 flutter:
   uses-material-design: true
+  generate: true
   assets:
     - assets/Logo/
 

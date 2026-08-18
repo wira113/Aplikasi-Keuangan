@@ -1,10 +1,15 @@
- import 'package:flutter/material.dart';
+ import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'language(l10n)/app_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart'; // Tambahkan ini
 import 'package:firebase_core/firebase_core.dart'; // Tambahkan ini
 import 'package:firebase_messaging/firebase_messaging.dart'; // Tambahkan ini
+import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'Login/login.dart';
-import 'beranda/beranda.dart';
+import 'splash.dart';
+
 import 'services/api_service.dart';
 import 'services/notification_service.dart'; // Tambahkan ini
 
@@ -30,9 +35,33 @@ final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
 
 // Global notifier untuk status Dark Mode agar dapat diakses dari halaman manapun
 final ValueNotifier<bool> isDarkModeNotifier = ValueNotifier<bool>(false);
+// Global notifier untuk bahasa aplikasi agar dapat diakses secara dinamis
+final ValueNotifier<Locale> languageNotifier = ValueNotifier<Locale>(const Locale('id'));
 
 void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  WidgetsBinding widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
+  FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
+
+  // === GLOBAL ERROR HANDLER FOR LOG VIEWER ===
+  // 1. Tangkap error pada UI / Framework Flutter
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    ApiService.sendFlutterLog(
+      level: 'error',
+      message: details.exceptionAsString(),
+      stackTrace: details.stack?.toString(),
+    );
+  };
+
+  // 2. Tangkap error Asynchronous / Future / Uncaught Exception
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    ApiService.sendFlutterLog(
+      level: 'error',
+      message: error.toString(),
+      stackTrace: stack.toString(),
+    );
+    return true;
+  };
 
   // Inisialisasi Firebase
   try {
@@ -51,7 +80,7 @@ void main() async {
   
   // Konfigurasi Android untuk flutter_local_notifications
   const AndroidInitializationSettings initializationSettingsAndroid =
-      AndroidInitializationSettings('@mipmap/ic_launcher');
+      AndroidInitializationSettings('@mipmap/launcher_icon');
 
   // Konfigurasi iOS untuk flutter_local_notifications
   const DarwinInitializationSettings initializationSettingsIOS =
@@ -82,9 +111,6 @@ void main() async {
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
     await androidPlugin?.createNotificationChannel(channel);
-
-    // Minta izin notifikasi khusus untuk Android 13+ (API 33+)
-    await androidPlugin?.requestNotificationsPermission();
   } catch (e) {
     debugPrint("Gagal menginisialisasi notifikasi: $e");
   }
@@ -141,6 +167,11 @@ void main() async {
 
   // Set nilai awal notifier berdasarkan preferensi yang tersimpan
   isDarkModeNotifier.value = isDarkMode;
+  final String savedLang = prefs.getString('app_language') ?? 'id';
+  languageNotifier.value = Locale(savedLang);
+
+  // Lepaskan Native Splash Screen tepat sebelum Flutter UI di-render
+  FlutterNativeSplash.remove();
 
   runApp(MyApp(isLoggedIn: isLoggedIn, userRole: userRole));
 }
@@ -164,9 +195,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     // Daftarkan observer untuk mendeteksi perubahan status lifecycle aplikasi
     WidgetsBinding.instance.addObserver(this);
 
-    // Inisialisasi FCM setelah frame digambar
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Inisialisasi FCM & minta izin notifikasi SETELAH UI logo sudah muncul di layar
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       NotificationService.initFCM(context, _navigatorKey);
+
+      final androidPlugin = flutterLocalNotificationsPlugin
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.requestNotificationsPermission();
     });
   }
 
@@ -253,14 +288,31 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: isDarkModeNotifier,
-      builder: (context, isDarkMode, child) {
-        return MaterialApp(
-          navigatorKey: _navigatorKey, // Daftarkan global navigator key
-          title: 'M-walletku',
-          debugShowCheckedModeBanner: false,
-          themeMode: isDarkMode ? ThemeMode.dark : ThemeMode.light,
+    return ValueListenableBuilder<Locale>(
+      valueListenable: languageNotifier,
+      builder: (context, currentLocale, child) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: isDarkModeNotifier,
+          builder: (context, isDarkMode, child) {
+            return MaterialApp(
+              navigatorKey: _navigatorKey, // Daftarkan global navigator key
+              title: 'M-Walletku',
+              debugShowCheckedModeBanner: false,
+              locale: currentLocale,
+              themeMode: isDarkMode ? ThemeMode.dark : ThemeMode.light,
+
+          // --- KONFIGURASI MULTI-BAHASA (AUTOMATIC DEVICE LOCALE FALLBACK) ---
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: const [
+            Locale('id'), // Bahasa Indonesia
+            Locale('en'), // Bahasa Inggris
+          ],
+          // --- END KONFIGURASI MULTI-BAHASA ---
           
           // Tema Terang Clean
           theme: ThemeData(
@@ -284,9 +336,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             useMaterial3: true,
           ),
           
-          home: widget.isLoggedIn && widget.userRole != 'admin'
-              ? const BerandaPage()
-              : const LoginPage(),
+          home: SplashScreen(
+            isLoggedIn: widget.isLoggedIn,
+            userRole: widget.userRole,
+          ),
+        );
+          },
         );
       },
     );

@@ -77,4 +77,21 @@ app.*.map.json
 # Agent Context Cache
 .agent_context/
 
-.agent_context/
+# Ignore all Markdown files (.md)
+*.md
+**/*.md
+*.markdown
+**/*.markdown
+
+# Project Context, Dokumentasi & AI Agents
+/App-Konteks-Project/
+/system/
+/.agents/
+/.gemini/
+/.claude/
+/fix/
+/belajar.md
+
+
+
+

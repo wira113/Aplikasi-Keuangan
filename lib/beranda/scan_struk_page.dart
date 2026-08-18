@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/api_service.dart';
 
 // ══════════════════════════════════════════════════════════════════
@@ -148,6 +149,14 @@ class _ScanStrukPageState extends State<ScanStrukPage>
 
   Future<void> _analyze() async {
     if (_imageFile == null) return;
+
+    // Cek kuota sebelum mulai request
+    final int currentQuota = await ApiService.getAIQuota();
+    if (currentQuota <= 0) {
+      if (mounted) _showQuotaExceededModal(context);
+      return;
+    }
+
     setState(() {
       _state = _PageState.loading;
       _loadingStep = 0;
@@ -165,13 +174,91 @@ class _ScanStrukPageState extends State<ScanStrukPage>
       _parseResult(result);
       if (mounted) setState(() => _state = _PageState.success);
     } on Exception catch (e) {
+      final errStr = e.toString().replaceAll('Exception: ', '');
       if (mounted) {
-        setState(() {
-          _state = _PageState.error;
-          _errorMessage = e.toString().replaceAll('Exception: ', '');
-        });
+        if (errStr.contains('429') || errStr.toLowerCase().contains('kuota') || errStr.toLowerCase().contains('limit')) {
+          setState(() => _state = _PageState.idle);
+          _showQuotaExceededModal(context);
+        } else {
+          setState(() {
+            _state = _PageState.error;
+            _errorMessage = errStr;
+          });
+        }
       }
     }
+  }
+
+  void _showQuotaExceededModal(BuildContext context) async {
+    final prefs = await SharedPreferences.getInstance();
+    final String userRole = prefs.getString('user_role') ?? 'free';
+    final bool isPremium = userRole == 'premium' || userRole == 'admin';
+
+    if (!context.mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1C40F).withAlpha(30),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                isPremium ? Icons.info_outline_rounded : Icons.workspace_premium_rounded,
+                color: const Color(0xFFF1C40F),
+                size: 44,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              isPremium ? 'Batas Harian Tercapai (0%)' : 'Kuota Free Harian Habis (0%)',
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF03254C),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              isPremium
+                  ? 'Anda telah mencapai batas wajar scan struk harian Premium. Kuota akan direset kembali besok pukul 00:00.'
+                  : 'Pengguna Free mendapatkan kuota scan terbatas per hari. Upgrade ke Premium untuk kapasitas scan hingga 10x per hari & AI lebih leluasa!',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.grey.shade600, height: 1.4),
+            ),
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isPremium ? const Color(0xFF03254C) : const Color(0xFFF39C12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                },
+                child: Text(
+                  isPremium ? 'Tutup' : 'Tingkatkan ke Premium ⭐',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _animateLoadingSteps() async {

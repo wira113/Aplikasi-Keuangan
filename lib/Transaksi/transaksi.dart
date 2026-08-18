@@ -14,6 +14,7 @@ import '../services/api_service.dart';
 import '../services/notification_service.dart'; // Tambahkan ini
 import '../responsive_helper.dart';
 import '../beranda/receipt_detail_page.dart'; // Receipt detail page
+import '../services/currency_formatter.dart';
 
 class TransaksiPage extends StatefulWidget {
   const TransaksiPage({super.key});
@@ -101,9 +102,9 @@ class TransaksiPageState extends State<TransaksiPage> {
   }
 
   // ─── Load transaksi dari SharedPreferences (restore saat app dibuka) ────────
+  // [F3 FIX] Sync sudah dilakukan di BerandaPage._loadAllData() saat startup.
+  // Tidak perlu sync lagi di sini agar tidak ada 2 request bersamaan ke server.
   Future<void> loadTransactions() async {
-    // Sinkronisasi data transaksi terbaru dari server database
-    await ApiService.syncTransactionsWithLocalStorage();
 
     final prefs = await SharedPreferences.getInstance();
 
@@ -116,13 +117,12 @@ class TransaksiPageState extends State<TransaksiPage> {
       await prefs.setBool('data_cleared_v2', true);
     }
 
-    final String? jsonStr = prefs.getString('transactions_json');
+    final decoded = await ApiService.getLocalTransactions();
     final double savedLimit =
         prefs.getDouble('budget_limit') ??
         prefs.getDouble('budget_limit_global') ??
         0.0;
-    if (jsonStr != null) {
-      final List decoded = jsonDecode(jsonStr);
+    if (decoded != null) {
       final loaded = decoded
           .map((e) => TransactionItem.fromJson(e as Map<String, dynamic>))
           .toList();
@@ -142,9 +142,8 @@ class TransaksiPageState extends State<TransaksiPage> {
 
   // ─── Simpan transaksi ke SharedPreferences ──────────────────────────────────
   Future<void> _saveTransactions() async {
-    final prefs = await SharedPreferences.getInstance();
-    final jsonStr = jsonEncode(_transactions.map((t) => t.toJson()).toList());
-    await prefs.setString('transactions_json', jsonStr);
+    await ApiService.saveLocalTransactions(
+        _transactions.map((t) => t.toJson()).toList());
 
     await _updateBudgetPemasukan();
   }
@@ -1365,14 +1364,9 @@ class TransaksiPageState extends State<TransaksiPage> {
                   child: ElevatedButton(
                     onPressed: () async {
                       final targetItem = item;
-                      setState(() {
-                        _transactions.remove(targetItem);
-                        _expandedItems.remove(targetItem);
-                      });
-                      _saveTransactions(); // Simpan ke SharedPreferences
                       Navigator.pop(context);
 
-                      // Sinkronisasi hapus ke database backend Laravel
+                      // Sinkronisasi hapus ke database backend Laravel lebih dulu
                       if (targetItem.id != null) {
                         try {
                           await ApiService.deleteTransaction(targetItem.id!);
@@ -1380,6 +1374,12 @@ class TransaksiPageState extends State<TransaksiPage> {
                           debugPrint("Gagal menghapus transaksi di backend: $e");
                         }
                       }
+
+                      setState(() {
+                        _transactions.remove(targetItem);
+                        _expandedItems.remove(targetItem);
+                      });
+                      _saveTransactions(); // Simpan ke SharedPreferences
                     },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFFE74C3C),
@@ -1716,7 +1716,9 @@ class TransaksiPageState extends State<TransaksiPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        item.description,
+                        item.description.contains('[IMAGE_PATH]:')
+                            ? item.description.split('[IMAGE_PATH]:').first.trim()
+                            : item.description,
                         style: TextStyle(
                           fontSize: 13,
                           color: isDarkMode ? Colors.white70 : Colors.black87,
@@ -2158,6 +2160,19 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     }
     if (pickedFile == null) return;
 
+    final int currentQuota = await ApiService.getAIQuota();
+    if (currentQuota <= 0) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Kuota AI harian Anda telah habis (0%). Upgrade ke Premium untuk scan struk lebih leluasa!'),
+            backgroundColor: Color(0xFFE67E22),
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() => _isScanning = true);
 
     try {
@@ -2209,7 +2224,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
               ? total.toDouble()
               : double.tryParse(total.toString()) ?? 0.0;
           if (totalVal > 0) {
-            _amountController.text = totalVal.toStringAsFixed(0);
+            _amountController.text = formatCurrencyWithDots(totalVal.toStringAsFixed(0));
           }
         }
 
@@ -2280,8 +2295,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     super.initState();
     if (widget.initialItem != null) {
       _titleController.text = widget.initialItem!.title;
-      _amountController.text = widget.initialItem!.numericAmount
-          .toStringAsFixed(0);
+      _amountController.text = formatCurrencyWithDots(
+          widget.initialItem!.numericAmount.toStringAsFixed(0));
       _isExpense = widget.initialItem!.isExpense;
       _selectedIcon = widget.initialItem!.icon;
       _selectedIconColor = widget.initialItem!.iconColor;
@@ -2614,8 +2629,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 ),
                 keyboardType: TextInputType.number,
                 inputFormatters: [
-                  FilteringTextInputFormatter
-                      .digitsOnly, // Hanya izinkan karakter angka
+                  FilteringTextInputFormatter.digitsOnly,
+                  CurrencyInputFormatter(),
                 ],
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {

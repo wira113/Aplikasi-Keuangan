@@ -14,6 +14,7 @@ import '../profile_account/notifikasi_page.dart'; // Tambahkan ini
 import '../responsive_helper.dart';
 import 'package:url_launcher/url_launcher.dart'; // Tambahkan ini
 import 'package:flutter_image_compress/flutter_image_compress.dart';
+import '../services/currency_formatter.dart';
 
 
 class BerandaPage extends StatefulWidget {
@@ -157,12 +158,13 @@ class _BerandaPageState extends State<BerandaPage> {
 
   List<Map<String, dynamic>> _savingsTargets = [];
   final Set<int> _expandedSavingsTargets = {}; // Menyimpan ID target tabungan yang sedang di-expand
+  Map<String, dynamic>? _behavioralAlertData; // Data smart alert lonjakan pengeluaran perilaku
 
   @override
   void initState() {
     super.initState();
     _loadAllData();
-    _loadAIChatHistory();
+    // _loadAIChatHistory(); // Di-comment agar tidak otomatis memuat percakapan lama saat aplikasi dibuka
     NotificationService.syncFcmToken();
   }
 
@@ -192,11 +194,10 @@ class _BerandaPageState extends State<BerandaPage> {
       double tempAverage = 0;
       List<Map<String, dynamic>> all = [];
 
-      final String? jsonStr = prefs.getString('transactions_json');
-      if (jsonStr != null && jsonStr.isNotEmpty) {
+      final List<dynamic>? decoded = await ApiService.getLocalTransactions();
+      if (decoded != null) {
         try {
-          final List raw = jsonDecode(jsonStr) as List;
-          all = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          all = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
           // 1. Hitung pemasukan dan pengeluaran khusus untuk bulan dan tahun terpilih
           monthIncome = all
@@ -298,6 +299,14 @@ class _BerandaPageState extends State<BerandaPage> {
       final int unread = await NotificationService.getUnreadCount();
       final List<Map<String, dynamic>> targets = await _loadSavingsTargets();
 
+      Map<String, dynamic>? alertData;
+      try {
+        final headerRes = await ApiService.getAiHeader();
+        if (headerRes != null && headerRes['status'] == 'success') {
+          alertData = headerRes['data']?['behavioral_alert'] as Map<String, dynamic>?;
+        }
+      } catch (_) {}
+
       if (mounted) {
         setState(() {
           _isInitialLoading = false;
@@ -314,12 +323,20 @@ class _BerandaPageState extends State<BerandaPage> {
           _budgetLimit = savedLimit;
           _unreadCount = unread;
           _savingsTargets = targets;
+          _behavioralAlertData = alertData;
         });
       }
     } catch (_) {
-      // Pastikan loading state selalu selesai meski ada error
+      // [F4 FIX] Pastikan loading state selesai DAN beri info ke user jika gagal
       if (mounted) {
         setState(() => _isInitialLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Gagal memuat data terbaru. Menampilkan data cache lokal.'),
+            backgroundColor: Color(0xFFE67E22),
+            duration: Duration(seconds: 3),
+          ),
+        );
       }
     }
   }
@@ -348,6 +365,7 @@ class _BerandaPageState extends State<BerandaPage> {
     return 'Rp. ${val.toStringAsFixed(0).replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]}.')}';
   }
 
+  // ignore: unused_element
   Future<void> _loadAIChatHistory() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -457,9 +475,74 @@ class _BerandaPageState extends State<BerandaPage> {
                               ),
                             ],
                           ),
-                          IconButton(
-                            icon: Icon(Icons.close, color: textColor),
-                            onPressed: () => Navigator.pop(context),
+                          Row(
+                            children: [
+                              // OPSI 1: TOMBOL ICON HAPUS SEMUA RIWAYAT
+                              if (histories.isNotEmpty)
+                                IconButton(
+                                  tooltip: 'Hapus Semua Riwayat',
+                                  icon: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent, size: 22),
+                                  onPressed: () {
+                                    showDialog(
+                                      context: context,
+                                      builder: (dialogCtx) {
+                                        return AlertDialog(
+                                          backgroundColor: isDarkMode ? const Color(0xFF1B2A47) : Colors.white,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                          title: Text(
+                                            'Hapus Semua Riwayat?',
+                                            style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 16),
+                                          ),
+                                          content: Text(
+                                            'Apakah Anda yakin ingin menghapus SELURUH riwayat percakapan AI?',
+                                            style: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black87, fontSize: 13),
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(dialogCtx),
+                                              child: Text('Batal', style: TextStyle(color: isDarkMode ? Colors.white60 : Colors.grey[700])),
+                                            ),
+                                            ElevatedButton(
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: const Color(0xFFE74C3C),
+                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                              ),
+                                              onPressed: () async {
+                                                Navigator.pop(dialogCtx);
+                                                for (var h in histories) {
+                                                  final sId = h['session_id'] ?? '';
+                                                  if (sId.isNotEmpty) {
+                                                    await ApiService.deleteAiChatHistory(sId);
+                                                  }
+                                                }
+                                                final prefs = await SharedPreferences.getInstance();
+                                                await prefs.remove('ai_chat_history');
+
+                                                setDrawerState(() {
+                                                  histories.clear();
+                                                });
+                                                setStateSheet(() {
+                                                  messages.clear();
+                                                  messages.add({
+                                                    'sender': 'ai',
+                                                    'text': 'Halo! Ada yang bisa saya bantu catat hari ini?'
+                                                  });
+                                                });
+                                                _currentAiSessionId = '';
+                                              },
+                                              child: const Text('Hapus Semua', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    );
+                                  },
+                                ),
+                              IconButton(
+                                icon: Icon(Icons.close, color: textColor),
+                                onPressed: () => Navigator.pop(context),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -508,76 +591,97 @@ class _BerandaPageState extends State<BerandaPage> {
                                           formattedDate,
                                           style: TextStyle(fontSize: 11, color: isDarkMode ? Colors.white54 : Colors.black54),
                                         ),
-                                        // TAHAN LAMA (LONG PRESS) DENGAN ALERT DIALOG KONFIRMASI HAPUS
-                                        onLongPress: () {
-                                          showDialog(
-                                            context: context,
-                                            builder: (dialogCtx) {
-                                              return AlertDialog(
-                                                backgroundColor: isDarkMode ? const Color(0xFF1B2A47) : Colors.white,
-                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                                title: Text(
-                                                  'Hapus Riwayat Chat?',
-                                                  style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 16),
-                                                ),
-                                                content: Text(
-                                                  'Apakah Anda yakin ingin menghapus sesi percakapan "$title" ini?',
-                                                  style: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black87, fontSize: 13),
-                                                ),
-                                                actions: [
-                                                  TextButton(
-                                                    onPressed: () => Navigator.pop(dialogCtx),
-                                                    child: Text('Batal', style: TextStyle(color: isDarkMode ? Colors.white60 : Colors.grey[700])),
+                                        // OPSI 2: TOMBOL ICON HAPUS 1 PER 1
+                                        trailing: IconButton(
+                                          icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Colors.redAccent),
+                                          tooltip: 'Hapus Riwayat Ini',
+                                          onPressed: () {
+                                            showDialog(
+                                              context: context,
+                                              builder: (dialogCtx) {
+                                                return AlertDialog(
+                                                  backgroundColor: isDarkMode ? const Color(0xFF1B2A47) : Colors.white,
+                                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                                  title: Text(
+                                                    'Hapus Riwayat Chat?',
+                                                    style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 16),
                                                   ),
-                                                  ElevatedButton(
-                                                    style: ElevatedButton.styleFrom(
-                                                      backgroundColor: const Color(0xFFE74C3C),
-                                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                                  content: Text(
+                                                    'Apakah Anda yakin ingin menghapus sesi percakapan "$title" ini?',
+                                                    style: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black87, fontSize: 13),
+                                                  ),
+                                                  actions: [
+                                                    TextButton(
+                                                      onPressed: () => Navigator.pop(dialogCtx),
+                                                      child: Text('Batal', style: TextStyle(color: isDarkMode ? Colors.white60 : Colors.grey[700])),
                                                     ),
-                                                    onPressed: () async {
-                                                      Navigator.pop(dialogCtx);
-                                                      final success = await ApiService.deleteAiChatHistory(sessionId);
-                                                      if (success) {
-                                                        setDrawerState(() {
-                                                          histories.removeAt(index);
-                                                        });
-                                                        if (_currentAiSessionId == sessionId) {
-                                                          setStateSheet(() {
-                                                            messages.clear();
-                                                            messages.add({
-                                                              'sender': 'ai',
-                                                              'text': 'Halo! Ada yang bisa saya bantu catat hari ini?'
-                                                            });
+                                                    ElevatedButton(
+                                                      style: ElevatedButton.styleFrom(
+                                                        backgroundColor: const Color(0xFFE74C3C),
+                                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                                      ),
+                                                      onPressed: () async {
+                                                        Navigator.pop(dialogCtx);
+                                                        final success = await ApiService.deleteAiChatHistory(sessionId);
+                                                        if (success) {
+                                                          setDrawerState(() {
+                                                            histories.removeAt(index);
                                                           });
-                                                          _currentAiSessionId = '';
+                                                          if (_currentAiSessionId == sessionId) {
+                                                            setStateSheet(() {
+                                                              messages.clear();
+                                                              messages.add({
+                                                                'sender': 'ai',
+                                                                'text': 'Halo! Ada yang bisa saya bantu catat hari ini?'
+                                                              });
+                                                            });
+                                                            _currentAiSessionId = '';
+                                                          }
                                                         }
-                                                      }
-                                                    },
-                                                    child: const Text('Hapus', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                                                  ),
-                                                ],
-                                              );
-                                            },
-                                          );
-                                        },
+                                                      },
+                                                      child: const Text('Hapus', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                                    ),
+                                                  ],
+                                                );
+                                              },
+                                            );
+                                          },
+                                        ),
                                         onTap: () {
                                           Navigator.pop(context);
-                                          final List<dynamic> sessionMsgs = item['messages'] ?? [];
-                                          setStateSheet(() {
-                                            messages.clear();
-                                            messages.addAll(sessionMsgs.map((m) {
-                                              final map = Map<String, dynamic>.from(m as Map);
-                                              if (map['image_path'] != null) {
-                                                map['image'] = File(map['image_path'] as String);
-                                              }
-                                              return map;
-                                            }).toList());
-                                          });
+                                          List<dynamic> sessionMsgs = [];
+                                          if (item['messages'] is String) {
+                                            try {
+                                              sessionMsgs = jsonDecode(item['messages'] as String);
+                                            } catch (e) {
+                                              debugPrint("Gagal decode messages JSON: $e");
+                                            }
+                                          } else if (item['messages'] is List) {
+                                            sessionMsgs = item['messages'] as List;
+                                          }
+
+                                          final List<Map<String, dynamic>> loadedMessages = sessionMsgs.map((m) {
+                                            final map = Map<String, dynamic>.from(m as Map);
+                                            if (map['image_path'] != null && (map['image_path'] as String).isNotEmpty) {
+                                              map['image'] = File(map['image_path'] as String);
+                                            }
+                                            return map;
+                                          }).toList();
+
+                                          if (loadedMessages.isEmpty) {
+                                            loadedMessages.add({
+                                              'sender': 'ai',
+                                              'text': 'Halo! Ada yang bisa saya bantu catat hari ini?'
+                                            });
+                                          }
+
                                           setState(() {
                                             _currentAiSessionId = sessionId;
                                             _aiChatMessages.clear();
-                                            _aiChatMessages.addAll(messages);
+                                            _aiChatMessages.addAll(loadedMessages);
                                           });
+
+                                          setStateSheet(() {});
                                         },
                                       );
                                     },
@@ -690,10 +794,7 @@ class _BerandaPageState extends State<BerandaPage> {
            _pendingIncomeTitle.toLowerCase().contains('bayar') || 
            _pendingIncomeTitle.toLowerCase().contains('belanja'));
       
-      final String itemsDesc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
-      final String desc = _pendingTransactionImagePath != null
-          ? '$itemsDesc\n[IMAGE_PATH]:$_pendingTransactionImagePath'
-          : itemsDesc;
+      final String desc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
 
       final response = await ApiService.createTransaction(
         type: txIsExpense ? 'expense' : 'income',
@@ -946,10 +1047,7 @@ class _BerandaPageState extends State<BerandaPage> {
             aiReply = "Saya mencatat Anda menerima pemasukan sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah Anda ingin memasukkan/mengalokasikan dana ini ke tabungan?\n\n$tabunganListStr\nCara memilih tabungan:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas 'Tidak' jika ingin menyimpan langsung ke Saldo Utama tanpa alokasi tabungan.";
           } else {
             // PENGELUARAN: Langsung simpan otomatis tanpa validasi Ya/Tidak
-            final String itemsDesc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
-            final String desc = imageToUpload != null
-                ? '$itemsDesc\n[IMAGE_PATH]:${imageToUpload.path}'
-                : itemsDesc;
+            final String desc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
 
             try {
               final response = await ApiService.createTransaction(
@@ -1131,10 +1229,7 @@ class _BerandaPageState extends State<BerandaPage> {
           
           aiReply = "Baik, transaksi sebesar Rp${_formatRupiahMentah(_pendingIncomeAmount)} untuk '$_pendingIncomeTitle' diatur sebagai **Pemasukan**.\n\nApakah Anda ingin memasukkan/mengalokasikan dana ini ke tabungan?\n\n$tabunganListStr\nCara memilih tabungan:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas 'Tidak' jika ingin menyimpan langsung ke Saldo Utama tanpa alokasi tabungan.";
         } else if (textLower.contains('pengeluaran') || textLower.contains('keluar') || textLower.contains('expense') || textLower == '2') {
-          final String itemsDesc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
-          final String desc = _pendingTransactionImagePath != null
-              ? '$itemsDesc\n[IMAGE_PATH]:$_pendingTransactionImagePath'
-              : itemsDesc;
+          final String desc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
 
           File? imageToUpload;
           if (_pendingTransactionImagePath != null) {
@@ -1182,8 +1277,11 @@ class _BerandaPageState extends State<BerandaPage> {
       });
       scrollToBottom();
       
-      await _incrementAILimit(hasImage: imageToUpload != null);
-      
+      // [FIX] Tidak perlu _incrementAILimit — backend sudah otomatis mencatat
+      // penggunaan AI ke tabel ai_usage_logs saat request berhasil.
+      // loadLocalUsage() yang dipanggil setelah _handleUserMessage akan
+      // mengambil persentase terbaru langsung dari server via GET /user/ai-quota.
+
       if (_currentAiSessionId.isNotEmpty) {
         await ApiService.saveAiChatHistory(_currentAiSessionId, "Sesi Asisten Keuangan", messages);
       }
@@ -1197,11 +1295,12 @@ class _BerandaPageState extends State<BerandaPage> {
       
       if (errorMsg.contains('429') || 
           errorMsg.contains('too many requests') || 
-          errorMsg.contains('exhausted') || 
-          errorMsg.contains('rate limit') ||
-          errorMsg.contains('layanan ai') ||
-          errorMsg.contains('gagal terhubung')) {
-        friendlyMessage = 'Asisten AI sedang sangat sibuk karena terlalu banyak permintaan. Silakan coba lagi dalam 1 menit! 🤖';
+          errorMsg.contains('rate limit')) {
+        friendlyMessage = 'Limit penggunaan AI telah tercapai. Silakan tunggu beberapa saat atau upgrade akun Anda. 🤖';
+      } else if (errorMsg.contains('layanan ai') || errorMsg.contains('gagal terhubung')) {
+        friendlyMessage = 'Maaf, server AI sedang mengalami gangguan koneksi. Silakan coba lagi. 🔌';
+      } else if (errorMsg.contains('invalid_argument') || errorMsg.contains('data')) {
+        friendlyMessage = 'Gambar tidak dikenali. Asisten AI hanya memproses gambar terkait keuangan, seperti: struk fisik, bukti transfer, invoice belanja online, atau screenshot riwayat transaksi. Pastikan gambar jelas (maks. 2MB). 📷';
       }
 
       setStateSheet(() {
@@ -1221,12 +1320,20 @@ class _BerandaPageState extends State<BerandaPage> {
     final Color textColor = isDarkMode ? Colors.white : Colors.black87;
     final Color hintColor = isDarkMode ? Colors.white54 : Colors.black38;
 
-    if (_aiChatMessages.isEmpty) {
-      _aiChatMessages.add({
-        'sender': 'ai',
-        'text': 'Halo! Ada yang bisa saya bantu catat hari ini?'
-      });
-    }
+    // Setiap kali AI dibuka, buat sesi baru (halaman baru) secara default
+    _currentAiSessionId = 'session_${DateTime.now().millisecondsSinceEpoch}';
+    _assistantState = 0;
+    _pendingIncomeAmount = 0.0;
+    _pendingIncomeTitle = '';
+    _pendingAllocations = [];
+    _pendingNewTargetName = '';
+    _pendingNewTargetAmount = 0.0;
+    _aiChatMessages.clear();
+    _aiChatMessages.add({
+      'sender': 'ai',
+      'text': 'Halo! Ada yang bisa saya bantu catat hari ini?'
+    });
+
     final List<Map<String, dynamic>> messages = _aiChatMessages;
 
     final TextEditingController textController = TextEditingController();
@@ -1237,7 +1344,6 @@ class _BerandaPageState extends State<BerandaPage> {
 
     // --- Rate Limit State & Helper ---
     final bool isPremium = _userRole == 'premium' || _userRole == 'admin';
-    int aiLimit = isPremium ? 50 : 15;
     int aiUsed = 0;
     bool isLoadingLimit = true;
 
@@ -1294,10 +1400,10 @@ class _BerandaPageState extends State<BerandaPage> {
       return true;
     }
 
-    Future<void> pickImage(StateSetter setStateSheet) async {
+    Future<void> pickImage(StateSetter setStateSheet, {ImageSource source = ImageSource.gallery}) async {
       try {
         final XFile? image = await picker.pickImage(
-          source: ImageSource.gallery,
+          source: source,
           maxWidth: 800,
           maxHeight: 800,
           imageQuality: 70,
@@ -1323,6 +1429,56 @@ class _BerandaPageState extends State<BerandaPage> {
       } catch (e) {
         debugPrint("Gagal memilih gambar: $e");
       }
+    }
+
+    void showImagePickerSourceModal(StateSetter setStateSheet) {
+      final isDarkMode = isDarkModeNotifier.value;
+      showModalBottomSheet(
+        context: context,
+        backgroundColor: isDarkMode ? const Color(0xFF1B2A47) : Colors.white,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) => Container(
+          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+          child: Wrap(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF3498DB)),
+                title: Text(
+                  'Ambil Foto dengan Kamera',
+                  style: TextStyle(
+                    color: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Foto barang atau label harga ("Boleh beli ngga?")',
+                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  pickImage(setStateSheet, source: ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF2ECC71)),
+                title: Text(
+                  'Pilih dari Galeri',
+                  style: TextStyle(
+                    color: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  pickImage(setStateSheet, source: ImageSource.gallery);
+                },
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
 
@@ -1419,6 +1575,9 @@ class _BerandaPageState extends State<BerandaPage> {
     */
 
 
+    Map<String, dynamic>? aiHeaderData;
+    bool isLoadingHeader = true;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1429,6 +1588,52 @@ class _BerandaPageState extends State<BerandaPage> {
             if (isLoadingLimit) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 loadLocalUsage(setStateSheet);
+              });
+            }
+
+            if (isLoadingHeader) {
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                final headerData = await ApiService.getAiHeader();
+                setStateSheet(() {
+                  aiHeaderData = headerData;
+                  isLoadingHeader = false;
+
+                  if (headerData != null && headerData['status'] == 'success') {
+                    final data = headerData['data'] ?? {};
+                    final int currentHour = DateTime.now().hour;
+                    String greeting = 'Selamat Pagi';
+                    if (currentHour >= 4 && currentHour < 11) {
+                      greeting = 'Selamat Pagi';
+                    } else if (currentHour >= 11 && currentHour < 15) {
+                      greeting = 'Selamat Siang';
+                    } else if (currentHour >= 15 && currentHour < 18) {
+                      greeting = 'Selamat Sore';
+                    } else {
+                      greeting = 'Selamat Malam';
+                    }
+
+                    final num expenseToday = data['expense_today'] ?? 0;
+                    final num remainingBudget = data['remaining_budget'] ?? 0;
+                    final String message = data['message'] ?? '';
+
+                    String formatRupiah(num val) {
+                      String str = val.toInt().toString();
+                      RegExp reg = RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))');
+                      String res = str.replaceAllMapped(reg, (Match m) => '${m[1]}.');
+                      return 'Rp$res';
+                    }
+
+                    _aiChatMessages[0] = {
+                      'sender': 'ai',
+                      'text': '$greeting! 😊\n\n'
+                          'Posisi keuanganmu hari ini:\n'
+                          '• Pengeluaran hari ini: ${formatRupiah(expenseToday)}\n'
+                          '• Sisa budget harian: ${formatRupiah(remainingBudget)}\n\n'
+                          '📌 $message\n\n'
+                          'Ada transaksi yang mau dicatat atau dibahas hari ini?'
+                    };
+                  }
+                });
               });
             }
 
@@ -1613,9 +1818,17 @@ class _BerandaPageState extends State<BerandaPage> {
                         controller: scrollController,
                         physics: const BouncingScrollPhysics(),
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        itemCount: messages.length,
+                        itemCount: messages.length + 1,
                         itemBuilder: (context, index) {
-                          final msg = messages[index];
+                          if (index == 0) {
+                            return DynamicAiHeaderCard(
+                              headerData: aiHeaderData,
+                              isLoading: isLoadingHeader,
+                              isDarkMode: isDarkMode,
+                            );
+                          }
+
+                          final msg = messages[index - 1];
                           final bool isAI = msg['sender'] == 'ai';
                           final File? imgFile = msg['image'] as File?;
                           return Align(
@@ -1719,11 +1932,12 @@ class _BerandaPageState extends State<BerandaPage> {
                       children: [
                         IconButton(
                           icon: Icon(
-                            Icons.image_rounded,
-                            color: isDarkMode ? Colors.white70 : Colors.black54,
+                            Icons.camera_alt_rounded,
+                            color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C),
                           ),
+                          tooltip: 'Ambil Foto Produk / Price Tag',
                           onPressed: () {
-                            pickImage(setStateSheet);
+                            showImagePickerSourceModal(setStateSheet);
                           },
                         ),
                         const SizedBox(width: 4),
@@ -1732,8 +1946,10 @@ class _BerandaPageState extends State<BerandaPage> {
                             controller: textController,
                             maxLength: _userRole == 'premium' ? null : 250,
                             decoration: InputDecoration(
-                              hintText: "Contoh: 'Beli kopi 15 ribu'...",
-                              hintStyle: TextStyle(color: hintColor, fontSize: 13),
+                              hintText: selectedImage != null
+                                  ? 'Foto terpilih! Tanya "Boleh beli ngga?"...'
+                                  : "Tanya AI: 'Aku mau beli laptop Rp8jt, boleh ngga?'...",
+                              hintStyle: TextStyle(color: hintColor, fontSize: 12),
                               counterText: "", // Menyembunyikan counter default agar visual rapi
                               filled: true,
                               fillColor: isDarkMode ? const Color(0xFF0B1528) : Colors.white,
@@ -2772,6 +2988,11 @@ class _BerandaPageState extends State<BerandaPage> {
                     ),
                   ),
                 ),
+                if (_behavioralAlertData != null)
+                  _buildBehavioralSmartAlertCard(
+                    alertData: _behavioralAlertData!,
+                    isDarkMode: isDarkMode,
+                  ),
                 const SizedBox(height: 20),
 
                 // Ringkasan Stat
@@ -3040,6 +3261,103 @@ class _BerandaPageState extends State<BerandaPage> {
     );
   }
 
+  Widget _buildBehavioralSmartAlertCard({
+    required Map<String, dynamic> alertData,
+    required bool isDarkMode,
+  }) {
+    final String title = alertData['title'] ?? '⚠️ Pola pengeluaranmu berubah';
+    final String message = alertData['message'] ?? '';
+
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: ResponsiveHelper.horizontalPadding(context),
+      ),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: isDarkMode
+                ? [const Color(0xFF332000), const Color(0xFF4A3000)]
+                : [const Color(0xFFFFF3CD), const Color(0xFFFFE69C)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: const Color(0xFFFFC107), width: 1.5),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.amber.withAlpha(isDarkMode ? 20 : 40),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: Color(0xFFD35400), size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFFD35400),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              style: TextStyle(
+                fontSize: 12,
+                color: isDarkMode ? Colors.white70 : const Color(0xFF5D4037),
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () {
+                  _showAIAssistantSheet(context);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE67E22),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.auto_awesome, color: Colors.white, size: 13),
+                      SizedBox(width: 4),
+                      Text(
+                        'Tanya Saran AI',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildStatCard({
     required IconData icon,
     required Color iconColor,
@@ -3104,16 +3422,6 @@ class _BerandaPageState extends State<BerandaPage> {
     return percentage > 0;
   }
 
-  Future<void> _incrementAILimit({bool hasImage = false}) async {
-    int costToApply = hasImage ? 25 : 8;
-    
-    // Premium rate limit: 2% per text, 5% per image scan
-    if (_userRole == 'premium' || _userRole == 'admin') {
-      costToApply = hasImage ? 5 : 2;
-    }
-    
-    await ApiService.decreaseAIQuota(costToApply);
-  }
 
   Widget _buildDetailRow(String label, String value, bool isDarkMode) {
     return Row(
@@ -3584,10 +3892,16 @@ class _BerandaPageState extends State<BerandaPage> {
               TextField(
                 controller: amountCtrl,
                 keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  CurrencyInputFormatter(),
+                ],
                 decoration: InputDecoration(
                   labelText: 'Nominal Nabung Hari Ini',
+                  prefixText: 'Rp ',
+                  prefixStyle: TextStyle(color: textColor, fontWeight: FontWeight.bold),
                   labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
-                  hintText: 'Contoh: 50000',
+                  hintText: 'Contoh: 50.000',
                   hintStyle: const TextStyle(fontSize: 12),
                   enabledBorder: UnderlineInputBorder(
                     borderSide: BorderSide(color: isDarkMode ? Colors.white24 : Colors.grey.shade300),
@@ -3611,7 +3925,7 @@ class _BerandaPageState extends State<BerandaPage> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () async {
-                final double? amount = double.tryParse(amountCtrl.text.trim());
+                final double? amount = parseFormattedCurrency(amountCtrl.text);
                 if (amount != null && amount > 0) {
                   final prefs = await SharedPreferences.getInstance();
                   final targets = await _loadSavingsTargets();
@@ -3824,10 +4138,16 @@ class _BerandaPageState extends State<BerandaPage> {
                   TextField(
                     controller: amountCtrl,
                     keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      CurrencyInputFormatter(),
+                    ],
                     decoration: InputDecoration(
                       labelText: 'Target Nominal',
+                      prefixText: 'Rp ',
+                      prefixStyle: TextStyle(color: textColor, fontWeight: FontWeight.bold),
                       labelStyle: TextStyle(color: isDarkMode ? Colors.white70 : Colors.black54),
-                      hintText: 'Contoh: 15000000',
+                      hintText: 'Contoh: 15.000.000',
                       hintStyle: const TextStyle(fontSize: 12),
                     ),
                     style: TextStyle(color: textColor),
@@ -3867,7 +4187,7 @@ class _BerandaPageState extends State<BerandaPage> {
                   ),
                   onPressed: () async {
                     final name = nameCtrl.text.trim();
-                    final double? amount = double.tryParse(amountCtrl.text.trim());
+                    final double? amount = parseFormattedCurrency(amountCtrl.text);
                     
                     if (name.isNotEmpty && amount != null && amount > 0) {
                       final prefs = await SharedPreferences.getInstance();
@@ -4858,4 +5178,276 @@ class SavingsPieChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+}
+
+// === WIDGET HEADER AI DINAMIS (MIMO ASSISTANT) ===
+class DynamicAiHeaderCard extends StatelessWidget {
+  final Map<String, dynamic>? headerData;
+  final bool isLoading;
+  final bool isDarkMode;
+
+  const DynamicAiHeaderCard({
+    super.key,
+    required this.headerData,
+    required this.isLoading,
+    required this.isDarkMode,
+  });
+
+  String _formatCurrency(num amount) {
+    String str = amount.toInt().toString();
+    RegExp reg = RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))');
+    String result = str.replaceAllMapped(reg, (Match m) => '${m[1]}.');
+    return 'Rp$result';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (isLoading) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: isDarkMode ? const Color(0xFF1E293B) : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isDarkMode ? Colors.white10 : Colors.black12,
+          ),
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: isDarkMode ? Colors.white70 : const Color(0xFF03254C),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              'Menyiapkan ringkasan Asisten AI...',
+              style: TextStyle(
+                fontSize: 12,
+                color: isDarkMode ? Colors.white60 : Colors.black54,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Salam real-time berdasarkan jam lokal HP
+    final int currentHour = DateTime.now().hour;
+    String greeting = 'Selamat Pagi';
+    if (currentHour >= 4 && currentHour < 11) {
+      greeting = 'Selamat Pagi';
+    } else if (currentHour >= 11 && currentHour < 15) {
+      greeting = 'Selamat Siang';
+    } else if (currentHour >= 15 && currentHour < 18) {
+      greeting = 'Selamat Sore';
+    } else {
+      greeting = 'Selamat Malam';
+    }
+
+    final String message = headerData!['message'] ?? '';
+    final String status = headerData!['status'] ?? 'safe';
+    final String statusLabel = headerData!['status_label'] ?? 'Budget Aman';
+    final num budgetToday = headerData!['budget_today'] ?? 0;
+    final num expenseToday = headerData!['expense_today'] ?? 0;
+    final num remainingBudget = headerData!['remaining_budget'] ?? 0;
+    final Map<String, dynamic>? mainSaving = headerData!['main_saving'] as Map<String, dynamic>?;
+
+    // Warna aksen status
+    Color statusBgColor = const Color(0xFF2ECC71).withValues(alpha: 0.15);
+    Color statusTextColor = const Color(0xFF2ECC71);
+    if (status == 'exceeded') {
+      statusBgColor = Colors.red.withValues(alpha: 0.15);
+      statusTextColor = Colors.redAccent;
+    } else if (status == 'warning') {
+      statusBgColor = Colors.orange.withValues(alpha: 0.15);
+      statusTextColor = Colors.orangeAccent;
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: isDarkMode
+              ? [const Color(0xFF0F172A), const Color(0xFF1E293B)]
+              : [const Color(0xFFF1F5F9), const Color(0xFFE2E8F0)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDarkMode ? Colors.white10 : Colors.black.withValues(alpha: 0.06),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header Row (Greeting & Status Badge)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                greeting,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: isDarkMode ? Colors.white : const Color(0xFF0F172A),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                decoration: BoxDecoration(
+                  color: statusBgColor,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: statusTextColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            message,
+            style: TextStyle(
+              fontSize: 12,
+              color: isDarkMode ? Colors.white70 : Colors.black87,
+              height: 1.3,
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Metrik Keuangan
+          Row(
+            children: [
+              Expanded(
+                child: _buildMetricTile(
+                  'Budget Hari Ini',
+                  _formatCurrency(budgetToday),
+                  isDarkMode,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _buildMetricTile(
+                  'Pengeluaran',
+                  _formatCurrency(expenseToday),
+                  isDarkMode,
+                  textColor: expenseToday > budgetToday ? Colors.redAccent : null,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _buildMetricTile(
+                  'Sisa Budget',
+                  _formatCurrency(remainingBudget),
+                  isDarkMode,
+                  textColor: const Color(0xFF3498DB),
+                ),
+              ),
+            ],
+          ),
+
+          // Progress Target Tabungan Utama
+          if (mainSaving != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: isDarkMode ? Colors.black26 : Colors.white60,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Target: ${mainSaving['name']}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: isDarkMode ? Colors.white70 : Colors.black87,
+                        ),
+                      ),
+                      Text(
+                        '${mainSaving['progress']}%',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF8E44AD),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: ((mainSaving['progress'] as num) / 100).clamp(0.0, 1.0),
+                      minHeight: 5,
+                      backgroundColor: isDarkMode ? Colors.white10 : Colors.grey.shade300,
+                      valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF8E44AD)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMetricTile(String label, String value, bool isDarkMode, {Color? textColor}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+      decoration: BoxDecoration(
+        color: isDarkMode ? Colors.white.withValues(alpha: 0.04) : Colors.white,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 9,
+              color: isDarkMode ? Colors.white54 : Colors.grey.shade600,
+            ),
+          ),
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: textColor ?? (isDarkMode ? Colors.white : Colors.black87),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

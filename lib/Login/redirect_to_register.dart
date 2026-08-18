@@ -258,6 +258,11 @@ class _RedirectToRegisterPageState extends State<RedirectToRegisterPage> {
                                           icon: Image.network(
                                             'https://developers.google.com/identity/images/g-logo.png',
                                             height: 20,
+                                            errorBuilder: (context, error, stackTrace) => const Icon(
+                                              Icons.account_circle,
+                                              size: 20,
+                                              color: Color(0xFFEA4335),
+                                            ),
                                           ),
                                           label: Text(
                                             'Daftar dengan Google',

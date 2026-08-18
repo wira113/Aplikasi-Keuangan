@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'package:encrypt/encrypt.dart' as aes_pkg;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -14,13 +15,42 @@ class ApiService {
   // Jika menggunakan HP Fisik asli, ganti ke 'http://<IP-Komputer-Anda>:8000/api'.
   static const String baseUrl = 'http://103.247.8.88/api';
 
-  // [SECURITY FIX #1] HMAC secret tidak lagi hardcoded.
-  // Gunakan: flutter run --dart-define=HMAC_SECRET=M_walletku_Secret_HMAC_Key_2026!
-  // Untuk production build: flutter build apk --dart-define=HMAC_SECRET=<secret>
-  static const String _hmacSecret = String.fromEnvironment(
-    'HMAC_SECRET',
-    defaultValue: 'M_walletku_Secret_HMAC_Key_2026!', // Default development key
-  );
+  /// Mengirimkan log error Flutter secara otomatis ke Web Log Viewer Backend
+  static Future<void> sendFlutterLog({
+    required String level,
+    required String message,
+    String? stackTrace,
+  }) async {
+    try {
+      final url = Uri.parse('$baseUrl/flutter-logs');
+      await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: jsonEncode({
+          'level': level,
+          'message': message,
+          'stack_trace': stackTrace ?? '',
+          'platform': Platform.operatingSystem,
+          'app_version': '1.0.0',
+          'device_info': {
+            'os': Platform.operatingSystem,
+            'version': Platform.operatingSystemVersion,
+          },
+        }),
+      );
+    } catch (e) {
+      debugPrint('Gagal mengirim log error ke backend: $e');
+    }
+  }
+
+  // [SECURITY] HMAC secret harus disuplai via --dart-define=HMAC_SECRET=...
+  // flutter run --dart-define=HMAC_SECRET=M_walletku_Secret_HMAC_Key_2026!
+  // flutter build apk --dart-define=HMAC_SECRET=<secret>
+  // TIDAK boleh ada defaultValue agar secret tidak terekspos di source code.
+  static const String _hmacSecret = String.fromEnvironment('HMAC_SECRET');
 
   // [SECURITY FIX #3] Gunakan FlutterSecureStorage untuk token sensitif.
   // Android: data disimpan di Android Keystore (terenkripsi AES-256)
@@ -28,6 +58,75 @@ class ApiService {
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
+
+  // ─── [F2] AES-256 Encryption Helper untuk data finansial lokal ────────────
+  static const String _txEncKeyName = 'tx_aes_key';
+
+  /// Ambil atau buat AES key 32-byte dari SecureStorage
+  static Future<aes_pkg.Key> _getTxEncKey() async {
+    String? stored = await _secureStorage.read(key: _txEncKeyName);
+    if (stored == null || stored.length != 44) {
+      // Generate key random baru (32 byte → base64 = 44 char)
+      final newKey = aes_pkg.Key.fromSecureRandom(32);
+      stored = base64Encode(newKey.bytes);
+      await _secureStorage.write(key: _txEncKeyName, value: stored);
+    }
+    return aes_pkg.Key.fromBase64(stored);
+  }
+
+  /// Enkripsi plaintext JSON → base64 ciphertext (AES-256 CBC + IV random)
+  static Future<String> encryptTransactions(String plainJson) async {
+    final key = await _getTxEncKey();
+    final iv = aes_pkg.IV.fromSecureRandom(16);
+    final encrypter = aes_pkg.Encrypter(aes_pkg.AES(key, mode: aes_pkg.AESMode.cbc));
+    final encrypted = encrypter.encrypt(plainJson, iv: iv);
+    // Format: base64(iv) + ':' + base64(ciphertext)
+    return '${base64Encode(iv.bytes)}:${encrypted.base64}';
+  }
+
+  /// Dekripsi base64 ciphertext → plaintext JSON
+  static Future<String?> decryptTransactions(String stored) async {
+    try {
+      final parts = stored.split(':');
+      if (parts.length != 2) return null;
+      final key = await _getTxEncKey();
+      final iv = aes_pkg.IV.fromBase64(parts[0]);
+      final encrypter = aes_pkg.Encrypter(aes_pkg.AES(key, mode: aes_pkg.AESMode.cbc));
+      return encrypter.decrypt64(parts[1], iv: iv);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Baca dan dekripsi data transaksi lokal (transparan fallback ke plain JSON jika belum terenkripsi)
+  static Future<List<dynamic>?> getLocalTransactions() async {
+    final prefs = await SharedPreferences.getInstance();
+    final String? stored = prefs.getString('transactions_json');
+    if (stored == null || stored.isEmpty) return null;
+
+    try {
+      final decrypted = await decryptTransactions(stored);
+      if (decrypted != null) {
+        return jsonDecode(decrypted) as List<dynamic>;
+      }
+      return jsonDecode(stored) as List<dynamic>;
+    } catch (_) {
+      try {
+        return jsonDecode(stored) as List<dynamic>;
+      } catch (e) {
+        debugPrint('Gagal parse local transactions: $e');
+        return null;
+      }
+    }
+  }
+
+  /// Enkripsi dan simpan data transaksi ke SharedPreferences
+  static Future<void> saveLocalTransactions(List<dynamic> list) async {
+    final prefs = await SharedPreferences.getInstance();
+    final jsonStr = jsonEncode(list);
+    final encrypted = await encryptTransactions(jsonStr);
+    await prefs.setString('transactions_json', encrypted);
+  }
 
   // Helper: Baca token dari Secure Storage
   static Future<String?> _getSecureToken() async {
@@ -93,13 +192,17 @@ class ApiService {
     final String content = body ?? '';
 
     // Hitung signature HMAC-SHA256
-    final key = utf8.encode(_hmacSecret);
-    final bytes = utf8.encode(timestamp + content);
-    final hmacSha256 = Hmac(sha256, key);
-    final digest = hmacSha256.convert(bytes);
-
-    headers['X-Timestamp'] = timestamp;
-    headers['X-Signature'] = digest.toString();
+    // Jika secret kosong (tidak dikonfigurasi via --dart-define), skip signature
+    if (_hmacSecret.isNotEmpty) {
+      final key = utf8.encode(_hmacSecret);
+      final bytes = utf8.encode(timestamp + content);
+      final hmacSha256 = Hmac(sha256, key);
+      final digest = hmacSha256.convert(bytes);
+      headers['X-Timestamp'] = timestamp;
+      headers['X-Signature'] = digest.toString();
+    } else {
+      debugPrint('[ApiService] WARNING: HMAC_SECRET not set. Signature skipped.');
+    }
 
     return headers;
   }
@@ -257,6 +360,7 @@ class ApiService {
       await prefs.remove('transactions_json');
       await prefs.remove('budget_pemasukan');
       await prefs.remove('ai_chat_history');
+      await prefs.remove('saving_targets_json'); // [BUG FIX] Cegah kebocoran data tabungan ke user lain
 
       // [SECURITY FIX #3] Hapus token dari Secure Storage
       await _deleteSecureToken();
@@ -284,6 +388,31 @@ class ApiService {
   // Expose token retrieval untuk digunakan oleh service lain
   static Future<String?> getToken() async {
     return await _getSecureToken();
+  }
+
+  // --- MENGAMBIL DATA HEADER AI DINAMIS ---
+  static Future<Map<String, dynamic>?> getAiHeader() async {
+    try {
+      final String? token = await _getSecureToken();
+      if (token == null || token.isEmpty) return null;
+
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/ai/header'),
+            headers: await _signedHeaders(token: token),
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['data'] != null) {
+          return data['data'] as Map<String, dynamic>;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   // Verifikasi token ke backend — return true jika akun masih ada & valid
@@ -700,13 +829,18 @@ class ApiService {
         request.fields['category'] = category;
         request.fields['description'] = description ?? '';
         request.fields['date'] = date;
-        if (merchantName != null)
+        if (merchantName != null) {
           request.fields['merchant_name'] = merchantName;
-        if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
-        if (receiptScanSource != null)
+        }
+        if (receiptJson != null) {
+          request.fields['receipt_json'] = receiptJson;
+        }
+        if (receiptScanSource != null) {
           request.fields['receipt_scan_source'] = receiptScanSource;
-        if (receiptConfidence != null)
+        }
+        if (receiptConfidence != null) {
           request.fields['receipt_confidence'] = receiptConfidence;
+        }
 
         request.files.add(
           await http.MultipartFile.fromPath('receipt_image', imageFile.path),
@@ -740,20 +874,26 @@ class ApiService {
         request.fields['category'] = category;
         request.fields['description'] = description ?? '';
         request.fields['date'] = date;
-        if (merchantName != null)
+        if (merchantName != null) {
           request.fields['merchant_name'] = merchantName;
-        if (receiptJson != null) request.fields['receipt_json'] = receiptJson;
-        if (receiptScanSource != null)
+        }
+        if (receiptJson != null) {
+          request.fields['receipt_json'] = receiptJson;
+        }
+        if (receiptScanSource != null) {
           request.fields['receipt_scan_source'] = receiptScanSource;
-        if (receiptConfidence != null)
+        }
+        if (receiptConfidence != null) {
           request.fields['receipt_confidence'] = receiptConfidence;
+        }
         final streamedResponse = await request.send().timeout(
           const Duration(seconds: 30),
         );
         final response = await http.Response.fromStream(streamedResponse);
         final data = jsonDecode(response.body);
-        if (response.statusCode == 201 || response.statusCode == 200)
+        if (response.statusCode == 201 || response.statusCode == 200) {
           return data;
+        }
         throw Exception(data['message'] ?? 'Gagal menyimpan transaksi.');
       }
 
@@ -932,7 +1072,9 @@ class ApiService {
           };
         }).toList();
 
-        await prefs.setString('transactions_json', jsonEncode(convertedList));
+        // [F2 FIX] Enkripsi data finansial sebelum simpan ke SharedPreferences
+        final encrypted = await encryptTransactions(jsonEncode(convertedList));
+        await prefs.setString('transactions_json', encrypted);
       }
     } catch (e) {
       // offline mode fallback
@@ -1008,7 +1150,9 @@ class ApiService {
     try {
       final Map<String, dynamic> bodyMap = {
         'message': message,
+        // [F6 FIX] Batasi history ke 20 pesan terakhir agar payload tidak membengkak
         'history': history
+            .skip(history.length > 20 ? history.length - 20 : 0)
             .map((msg) => {'sender': msg['sender'], 'text': msg['text']})
             .toList(),
       };
@@ -1231,27 +1375,5 @@ class ApiService {
     return 100;
   }
 
-  static Future<int> decreaseAIQuota(int cost) async {
-    final token = await _getSecureToken();
-    if (token == null) return 100;
-
-    try {
-      final String requestBody = jsonEncode({'cost': cost});
-      final response = await http
-          .post(
-            Uri.parse('$baseUrl/user/ai-quota/decrease'),
-            headers: await _signedHeaders(body: requestBody, token: token),
-            body: requestBody,
-          )
-          .timeout(const Duration(seconds: 15));
-
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        return data['percentage'] ?? 100;
-      }
-    } catch (e) {
-      debugPrint("Gagal memotong kuota AI ke server: $e");
-    }
-    return 100;
-  }
 }
+

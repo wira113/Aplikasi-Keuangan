@@ -848,31 +848,6 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 20),
-
-                    // ── Tombol Simpan Perubahan ──
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: ElevatedButton(
-                        onPressed: _saveChanges,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF03254C),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          elevation: 1,
-                        ),
-                        child: Text(
-                          'Simpan Perubahan',
-                          style: TextStyle(
-                            fontSize: ResponsiveHelper.scaledFont(context, 16),
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ),
                     const SizedBox(height: 16),
 
                     // ── Zona Berbahaya: Hapus Akun ──

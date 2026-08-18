@@ -65,11 +65,10 @@ class NotificationService {
     
     // Ambil limit anggaran riil pengguna & data transaksi riil
     final double limit = prefs.getDouble('budget_limit') ?? prefs.getDouble('budget_limit_global') ?? 500000.0;
-    final String? txJson = prefs.getString('transactions_json');
+    final List<dynamic>? raw = await ApiService.getLocalTransactions();
     List<Map<String, dynamic>> allTx = [];
-    if (txJson != null && txJson.isNotEmpty) {
+    if (raw != null) {
       try {
-        final List raw = jsonDecode(txJson) as List;
         allTx = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       } catch (_) {}
     }
@@ -416,11 +415,10 @@ class NotificationService {
     if (limit <= 0) return;
 
     // Load data transaksi bulan ini untuk hitung total pengeluaran berjalan
-    final String? jsonStr = prefs.getString('transactions_json');
-    if (jsonStr == null || jsonStr.isEmpty) return;
+    final List<dynamic>? raw = await ApiService.getLocalTransactions();
+    if (raw == null || raw.isEmpty) return;
 
     try {
-      final List raw = jsonDecode(jsonStr) as List;
       final List<Map<String, dynamic>> all =
           raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 

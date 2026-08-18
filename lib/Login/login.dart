@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../beranda/beranda.dart';
 import '../services/api_service.dart';
 import '../services/social_auth_service.dart';
 import '../responsive_helper.dart';
+import '../language(l10n)/app_localizations.dart';
 import 'redirect_to_register.dart';
 import 'forgot_password_page.dart';
 import 'register_google.dart';
@@ -113,7 +115,40 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     // Jalankan entrance saat halaman pertama kali muncul
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _entranceController.forward();
+      _loadLoginSecurityState(); // [F5 FIX] Restore state brute-force dari storage
     });
+  }
+
+  // [F5 FIX] Muat state brute-force dari SharedPreferences
+  Future<void> _loadLoginSecurityState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final int saved = prefs.getInt('login_failed_attempts') ?? 0;
+    final int lockoutTs = prefs.getInt('login_lockout_until') ?? 0;
+    final DateTime? lockout = lockoutTs > 0
+        ? DateTime.fromMillisecondsSinceEpoch(lockoutTs)
+        : null;
+    if (!mounted) return;
+    setState(() {
+      _failedAttempts = saved;
+      _lockoutUntil = (lockout != null && lockout.isAfter(DateTime.now()))
+          ? lockout
+          : null;
+    });
+    // Jika masih dalam masa lockout, mulai countdown
+    if (_lockoutUntil != null) {
+      final secs = _lockoutUntil!.difference(DateTime.now()).inSeconds;
+      if (secs > 0) _startProgressiveDelay(secs);
+    }
+  }
+
+  // [F5 FIX] Simpan state brute-force ke SharedPreferences
+  Future<void> _saveLoginSecurityState() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('login_failed_attempts', _failedAttempts);
+    await prefs.setInt(
+      'login_lockout_until',
+      _lockoutUntil?.millisecondsSinceEpoch ?? 0,
+    );
   }
 
   @override
@@ -174,6 +209,8 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
           _showForgotHint = false;
           _loginErrorMsg = null;
         });
+        // [F5 FIX] Reset state di storage setelah login sukses
+        _saveLoginSecurityState();
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -230,6 +267,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
               _showForgotHint = true;
               _loginErrorMsg = 'Akun dikunci 5 menit karena terlalu banyak percobaan.';
             });
+            _saveLoginSecurityState(); // [F5 FIX] Persist lockout
             _startProgressiveDelay(_lockoutMinutes * 60);
           } else {
             final delay = _getProgressiveDelay(_failedAttempts);
@@ -248,6 +286,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
             });
 
             if (delay > 0) _startProgressiveDelay(delay);
+            _saveLoginSecurityState(); // [F5 FIX] Persist failed attempts
           }
         }
       } finally {
@@ -278,6 +317,23 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       final result = await ApiService.loginGoogleBackend(idToken);
       debugPrint('[LoginUI] Respons Backend: $result');
 
+      // Cek jika backend mengembalikan status need_password (perlu pendaftaran/pembuatan password)
+      if (result['status'] == 'need_password') {
+        if (mounted) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => RegisterGooglePage(
+                idToken: idToken!,
+                email: googleEmail ?? '',
+                initialName: googleName ?? '',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
       final user = result['user'];
       final String role = (user != null ? user['role'] : 'user') ?? 'user';
 
@@ -296,11 +352,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       debugPrint('[LoginUI] StackTrace:\n$stackTrace');
 
       final errorMsg = e.toString().toLowerCase();
-      if (errorMsg.contains('not found') || errorMsg.contains('belum terdaftar') ||
-          errorMsg.contains('tidak ditemukan') || errorMsg.contains('register') || errorMsg.contains('404') ||
-          errorMsg.contains('unauthenticated') || errorMsg.contains('user not found') ||
-          errorMsg.contains('account not found') || errorMsg.contains('no account') ||
-          errorMsg.contains('deleted') || errorMsg.contains('hapus') || errorMsg.contains('dihapus')) {
+      // HANYA alihkan ke Registrasi jika backend secara eksplisit menyatakan akun belum terdaftar
+      if (errorMsg.contains('belum terdaftar') ||
+          errorMsg.contains('tidak terdaftar') ||
+          errorMsg.contains('akun anda belum terdaftar')) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -339,10 +394,20 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
         }
       } else {
         if (mounted) {
+          final rawError = e.toString().replaceAll('Exception: ', '');
+          final isServerError = rawError.contains('/var/www') ||
+              rawError.contains('storage/framework') ||
+              rawError.contains('Failed to open stream');
+
+          final displayError = isServerError
+              ? 'Terjadi kendala pada server. Silakan coba beberapa saat lagi.'
+              : rawError;
+
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Login Google gagal. Silakan coba lagi.'),
+              content: Text('Login Google gagal: $displayError'),
               backgroundColor: const Color(0xFFE74C3C),
+              duration: const Duration(seconds: 4),
             ),
           );
         }
@@ -359,6 +424,15 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       if (fbToken == null) { setState(() => _isLoading = false); return; }
 
       final result = await ApiService.loginFacebookBackend(fbToken);
+
+      // Cek jika backend mengembalikan status need_password
+      if (result['status'] == 'need_password') {
+        if (mounted) {
+          Navigator.push(context, MaterialPageRoute(builder: (_) => const RedirectToRegisterPage()));
+        }
+        return;
+      }
+
       final user = result['user'];
       final String role = (user != null ? user['role'] : 'user') ?? 'user';
 
@@ -437,6 +511,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
               final titleFont = ResponsiveHelper.scaledFont(context, 22);
               final btnHeight = ResponsiveHelper.buttonHeight(context);
               final btnFont = ResponsiveHelper.scaledFont(context, 16);
+              final l10n = AppLocalizations.of(context);
 
               return Column(
                 children: [
@@ -503,7 +578,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Masuk',
+                                          l10n?.loginButton ?? 'Masuk',
                                           style: TextStyle(
                                             fontSize: titleFont,
                                             fontWeight: FontWeight.bold,
@@ -512,7 +587,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                         ),
                                         const SizedBox(height: 4),
                                         Text(
-                                          'Selamat datang kembali!',
+                                          l10n?.welcomeMessage ?? 'Selamat datang kembali!',
                                           style: TextStyle(fontSize: 13, color: Colors.grey.shade500),
                                         ),
                                         const SizedBox(height: 22),
@@ -690,7 +765,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                                           )
                                                         : Text(
                                                             key: const ValueKey('masuk'),
-                                                            'Masuk',
+                                                            l10n?.loginButton ?? 'Masuk',
                                                             style: TextStyle(
                                                               fontSize: btnFont,
                                                               fontWeight: FontWeight.bold,
@@ -752,6 +827,11 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                               icon: Image.network(
                                                 'https://developers.google.com/identity/images/g-logo.png',
                                                 height: 18,
+                                                errorBuilder: (context, error, stackTrace) => const Icon(
+                                                  Icons.account_circle,
+                                                  size: 18,
+                                                  color: Color(0xFFEA4335),
+                                                ),
                                               ),
                                               label: 'Google',
                                             )),
@@ -873,10 +953,17 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
         children: [
           icon,
           const SizedBox(width: 8),
-          Text(label, style: const TextStyle(color: Colors.black87, fontSize: 13, fontWeight: FontWeight.w500)),
+          Flexible(
+            child: Text(
+              label,
+              style: const TextStyle(color: Colors.black87, fontSize: 13, fontWeight: FontWeight.w500),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
     );
