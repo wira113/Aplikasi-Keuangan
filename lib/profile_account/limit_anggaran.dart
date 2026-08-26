@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart'; // Import isDarkModeNotifier
 import '../responsive_helper.dart';
+import '../services/api_service.dart';
 
 // ============================================================
 //  HELPER: Format angka ke format Rupiah lokal (manual)
@@ -95,9 +96,11 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
   double _limitGlobal = 0; // 0 = belum diset
   double _limitGlobalPersen = 50; // Default 50%
 
-  // === Data Limit Per Kategori ===
+  // === Data Limit & Pengeluaran Riil Per Kategori ===
   // key = BudgetCategory.key, value = nominal limit
   Map<String, double> _categoryLimits = {};
+  Map<String, double> _categorySpent = {};
+  double _totalExpenseThisMonth = 0;
 
   // === State UI ===
   bool _isLoading = false;
@@ -124,13 +127,88 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
     super.dispose();
   }
 
-  // ─── Load data dari SharedPreferences ──────────────────────
+  String _getCategoryKeyForTransaction(String categoryName, String title) {
+    final combined = '${categoryName.toLowerCase()} ${title.toLowerCase()}';
+    if (combined.contains('makan') || combined.contains('minum') || combined.contains('resto') || 
+        combined.contains('cafe') || combined.contains('kopi') || combined.contains('food') || combined.contains('kuliner')) {
+      return 'limit_makanan';
+    }
+    if (combined.contains('transpor') || combined.contains('bensin') || combined.contains('ojol') || 
+        combined.contains('gojek') || combined.contains('grab') || combined.contains('parkir') || combined.contains('tol') || combined.contains('kendaraan')) {
+      return 'limit_transportasi';
+    }
+    if (combined.contains('belanja') || combined.contains('shopping') || combined.contains('baju') || 
+        combined.contains('pasar') || combined.contains('mall') || combined.contains('toko') || combined.contains('shopee') || combined.contains('tokopedia') || combined.contains('po') || combined.contains('pre order')) {
+      return 'limit_belanja';
+    }
+    if (combined.contains('tagihan') || combined.contains('listrik') || combined.contains('air') || 
+        combined.contains('pdam') || combined.contains('wifi') || combined.contains('pulsa') || combined.contains('internet') || combined.contains('pln') || combined.contains('bpjs') || combined.contains('sewa') || combined.contains('kos')) {
+      return 'limit_tagihan';
+    }
+    if (combined.contains('hiburan') || combined.contains('nonton') || combined.contains('bioskop') || 
+        combined.contains('game') || combined.contains('streaming') || combined.contains('netflix') || combined.contains('spotify') || combined.contains('wisata') || combined.contains('liburan')) {
+      return 'limit_hiburan';
+    }
+    if (combined.contains('kesehatan') || combined.contains('obat') || combined.contains('dokter') || 
+        combined.contains('apotek') || combined.contains('klinik') || combined.contains('rs') || combined.contains('rumah sakit') || combined.contains('medis')) {
+      return 'limit_kesehatan';
+    }
+    return 'limit_belanja';
+  }
+
+  // ─── Load data dari SharedPreferences & Transaksi Riil ─────
   Future<void> _loadData() async {
     final prefs = await SharedPreferences.getInstance();
     final Map<String, double> loadedLimits = {};
     for (final cat in budgetCategories) {
       loadedLimits[cat.key] = prefs.getDouble(cat.key) ?? 0;
     }
+
+    final Map<String, double> spentMap = {};
+    for (final cat in budgetCategories) {
+      spentMap[cat.key] = 0.0;
+    }
+    double totalExpMonth = 0.0;
+
+    final decoded = await ApiService.getLocalTransactions();
+    if (decoded != null) {
+      final now = DateTime.now();
+      const monthNames = [
+        '', 'januari', 'februari', 'maret', 'april', 'mei', 'juni',
+        'juli', 'agustus', 'september', 'oktober', 'november', 'desember'
+      ];
+      final currentMonthStr = monthNames[now.month];
+      final currentYearStr = now.year.toString();
+      final isoFormatMonth = '-${now.month.toString().padLeft(2, '0')}-';
+
+      for (final tx in decoded) {
+        final isExpense = tx['isExpense'] == true || tx['type'] == 'expense';
+        if (!isExpense) continue;
+
+        final dateStr = (tx['date'] ?? '').toString().toLowerCase();
+        final groupStr = (tx['dateGroup'] ?? '').toString().toLowerCase();
+
+        bool isCurrentMonth = groupStr.contains('hari ini') || groupStr.contains('kemarin');
+        if (!isCurrentMonth) {
+          isCurrentMonth = (dateStr.contains(currentMonthStr) && dateStr.contains(currentYearStr)) ||
+                           (groupStr.contains(currentMonthStr) && groupStr.contains(currentYearStr)) ||
+                           (dateStr.contains(isoFormatMonth) && dateStr.contains(currentYearStr));
+        }
+
+        if (isCurrentMonth) {
+          final double amount = (tx['numericAmount'] as num?)?.toDouble() ??
+              (tx['amount'] as num?)?.toDouble() ??
+              0.0;
+          totalExpMonth += amount;
+
+          final String catName = (tx['category'] ?? tx['title'] ?? '').toString();
+          final String title = (tx['title'] ?? '').toString();
+          final String key = _getCategoryKeyForTransaction(catName, title);
+          spentMap[key] = (spentMap[key] ?? 0.0) + amount;
+        }
+      }
+    }
+
     setState(() {
       _pemasukan = prefs.getDouble('budget_pemasukan') ?? 0;
       _limitGlobal = prefs.getDouble('budget_limit') ?? prefs.getDouble('budget_limit_global') ?? 0;
@@ -138,6 +216,8 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
           ? (_limitGlobal / _pemasukan * 100).clamp(0, 100)
           : 50;
       _categoryLimits = loadedLimits;
+      _categorySpent = spentMap;
+      _totalExpenseThisMonth = totalExpMonth;
       _isLoading = false;
     });
     _animController.forward();
@@ -561,9 +641,6 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
       );
     }
 
-    final double pemasukanSisa = _pemasukan - _limitGlobal;
-    final double limitPersen = _pemasukan > 0 ? (_limitGlobal / _pemasukan * 100) : 0;
-
     return Scaffold(
       backgroundColor: bg,
       appBar: AppBar(
@@ -709,15 +786,19 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                                       fontSize: 24,
                                       fontWeight: FontWeight.bold,
                                       color: _limitGlobal > 0
-                                          ? _getSliderColor(limitPersen)
+                                          ? (_totalExpenseThisMonth > _limitGlobal
+                                              ? const Color(0xFFE74C3C)
+                                              : (_limitGlobal > 0 && (_totalExpenseThisMonth / _limitGlobal) >= 0.8
+                                                  ? const Color(0xFFE67E22)
+                                                  : const Color(0xFF3498DB)))
                                           : Colors.grey,
                                     ),
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
                                     _limitGlobal > 0
-                                        ? '${limitPersen.toStringAsFixed(0)}% dari pemasukan'
-                                        : 'Tap tombol edit untuk mengatur',
+                                        ? 'Terpakai: ${formatRupiah(_totalExpenseThisMonth)} (${((_totalExpenseThisMonth / _limitGlobal) * 100).toStringAsFixed(0)}%)'
+                                        : 'Tap tombol Ubah untuk mengatur batas pengeluaran',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: textSub,
@@ -765,43 +846,54 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                           ],
                         ),
 
-                        if (_limitGlobal > 0 && _pemasukan > 0) ...[
+                        if (_limitGlobal > 0) ...[
                           const SizedBox(height: 16),
                           // Progress Bar
                           ClipRRect(
                             borderRadius: BorderRadius.circular(8),
                             child: LinearProgressIndicator(
-                              value: limitPersen / 100,
+                              value: (_totalExpenseThisMonth / _limitGlobal).clamp(0.0, 1.0),
                               minHeight: 10,
                               backgroundColor: isDark
                                   ? const Color(0xFF1F355A)
                                   : Colors.grey.shade200,
                               valueColor: AlwaysStoppedAnimation<Color>(
-                                _getSliderColor(limitPersen),
+                                _totalExpenseThisMonth > _limitGlobal
+                                    ? const Color(0xFFE74C3C)
+                                    : ((_totalExpenseThisMonth / _limitGlobal) >= 0.8
+                                        ? const Color(0xFFE67E22)
+                                        : const Color(0xFF3498DB)),
                               ),
                             ),
                           ),
                           const SizedBox(height: 12),
-                          // Breakdown nominal & persen
+                          // Breakdown nominal & sisa
                           Row(
                             children: [
                               Expanded(
                                 child: _buildStatChip(
-                                  label: 'Limit',
-                                  value: formatRupiah(_limitGlobal),
-                                  persen: '${limitPersen.toStringAsFixed(0)}%',
-                                  color: _getSliderColor(limitPersen),
+                                  label: 'Terpakai',
+                                  value: formatRupiah(_totalExpenseThisMonth),
+                                  persen: '${((_totalExpenseThisMonth / _limitGlobal) * 100).toStringAsFixed(0)}%',
+                                  color: _totalExpenseThisMonth > _limitGlobal
+                                      ? const Color(0xFFE74C3C)
+                                      : const Color(0xFF3498DB),
                                   isDark: isDark,
                                 ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _buildStatChip(
-                                  label: 'Sisa Bebas',
-                                  value: formatRupiah(pemasukanSisa > 0 ? pemasukanSisa : 0),
-                                  persen:
-                                      '${(100 - limitPersen).toStringAsFixed(0)}%',
-                                  color: const Color(0xFF3498DB),
+                                  label: _totalExpenseThisMonth > _limitGlobal ? 'Over Limit' : 'Sisa Kuota',
+                                  value: _totalExpenseThisMonth > _limitGlobal
+                                      ? formatRupiah(_totalExpenseThisMonth - _limitGlobal)
+                                      : formatRupiah(_limitGlobal - _totalExpenseThisMonth),
+                                  persen: _totalExpenseThisMonth > _limitGlobal
+                                      ? 'Defisit'
+                                      : '${((1 - (_totalExpenseThisMonth / _limitGlobal)) * 100).clamp(0, 100).toStringAsFixed(0)}%',
+                                  color: _totalExpenseThisMonth > _limitGlobal
+                                      ? const Color(0xFFE74C3C)
+                                      : const Color(0xFF2ECC71),
                                   isDark: isDark,
                                 ),
                               ),
@@ -817,7 +909,7 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                   _buildSectionLabel('LIMIT PER KATEGORI', textSub),
                   const SizedBox(height: 4),
                   Text(
-                    'Atur batas pengeluaran untuk setiap kategori.',
+                    'Pantau pengeluaran riil dan atur batas untuk setiap kategori.',
                     style: TextStyle(fontSize: 12, color: textSub),
                   ),
                   const SizedBox(height: 12),
@@ -838,10 +930,27 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                       children: List.generate(budgetCategories.length, (i) {
                         final cat = budgetCategories[i];
                         final limit = _categoryLimits[cat.key] ?? 0;
-                        final persen = _pemasukan > 0 && limit > 0
-                            ? (limit / _pemasukan * 100)
-                            : 0.0;
+                        final spent = _categorySpent[cat.key] ?? 0;
+                        final bool hasLimit = limit > 0;
+                        final double ratio = hasLimit ? (spent / limit) : 0.0;
+                        final bool isOver = hasLimit && spent > limit;
+                        final bool isWarning = hasLimit && ratio >= 0.8 && !isOver;
                         final isLast = i == budgetCategories.length - 1;
+
+                        Color statusColor = cat.color;
+                        String statusBadge = 'Belum Diatur';
+                        if (hasLimit) {
+                          if (isOver) {
+                            statusColor = const Color(0xFFE74C3C);
+                            statusBadge = 'Over Budget';
+                          } else if (isWarning) {
+                            statusColor = const Color(0xFFE67E22);
+                            statusBadge = 'Waspada 80%+';
+                          } else {
+                            statusColor = const Color(0xFF2ECC71);
+                            statusBadge = 'Aman';
+                          }
+                        }
 
                         return Column(
                           children: [
@@ -859,6 +968,7 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 16, vertical: 14),
                                 child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Row(
                                       children: [
@@ -878,31 +988,53 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                                             crossAxisAlignment:
                                                 CrossAxisAlignment.start,
                                             children: [
-                                              Text(
-                                                cat.name,
-                                                style: TextStyle(
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: textPrimary,
-                                                ),
+                                              Row(
+                                                children: [
+                                                  Text(
+                                                    cat.name,
+                                                    style: TextStyle(
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: textPrimary,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: statusColor.withAlpha(isDark ? 40 : 25),
+                                                      borderRadius: BorderRadius.circular(6),
+                                                    ),
+                                                    child: Text(
+                                                      statusBadge,
+                                                      style: TextStyle(
+                                                        fontSize: 9.5,
+                                                        fontWeight: FontWeight.bold,
+                                                        color: statusColor,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
-                                              if (limit > 0) ...[
-                                                const SizedBox(height: 2),
+                                              const SizedBox(height: 3),
+                                              if (hasLimit) ...[
                                                 Text(
-                                                  '${formatRupiah(limit)}  •  ${persen.toStringAsFixed(0)}% dari pemasukan',
+                                                  'Terpakai: ${formatRupiah(spent)} / ${formatRupiah(limit)} (${(ratio * 100).toStringAsFixed(0)}%)',
                                                   style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: cat.color,
+                                                    fontSize: 11.5,
+                                                    color: statusColor,
                                                     fontWeight: FontWeight.w600,
                                                   ),
                                                 ),
-                                              ] else
+                                              ] else ...[
                                                 Text(
-                                                  'Belum diatur',
+                                                  'Terpakai bulan ini: ${formatRupiah(spent)} • Tap untuk atur limit',
                                                   style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: textSub),
+                                                    fontSize: 11,
+                                                    color: textSub,
+                                                  ),
                                                 ),
+                                              ],
                                             ],
                                           ),
                                         ),
@@ -910,19 +1042,35 @@ class _LimitAnggaranPageState extends State<LimitAnggaranPage>
                                             color: Colors.grey.shade400, size: 20),
                                       ],
                                     ),
-                                    if (limit > 0 && _pemasukan > 0) ...[
+                                    if (hasLimit) ...[
                                       const SizedBox(height: 8),
                                       ClipRRect(
                                         borderRadius: BorderRadius.circular(6),
                                         child: LinearProgressIndicator(
-                                          value: (persen / 100).clamp(0.0, 1.0),
+                                          value: ratio.clamp(0.0, 1.0),
                                           minHeight: 6,
                                           backgroundColor: isDark
                                               ? const Color(0xFF1F355A)
                                               : Colors.grey.shade200,
                                           valueColor: AlwaysStoppedAnimation<Color>(
-                                              cat.color),
+                                              statusColor),
                                         ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            isOver
+                                                ? 'Melebihi budget sebesar ${formatRupiah(spent - limit)}'
+                                                : 'Sisa kuota: ${formatRupiah(limit - spent)}',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: isOver ? FontWeight.bold : FontWeight.normal,
+                                              color: isOver ? const Color(0xFFE74C3C) : textSub,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ],

@@ -329,8 +329,14 @@ class _RegisterPageState extends State<RegisterPage> {
                                                 value.isEmpty) {
                                               return 'Password tidak boleh kosong';
                                             }
-                                            if (value.length < 6) {
-                                              return 'Password minimal 6 karakter';
+                                            if (value.length < 8) {
+                                              return 'Password minimal 8 karakter';
+                                            }
+                                            if (!RegExp(r'(?=.*[A-Z])').hasMatch(value)) {
+                                              return 'Harus ada minimal 1 huruf kapital';
+                                            }
+                                            if (!RegExp(r'(?=.*[0-9])').hasMatch(value)) {
+                                              return 'Harus ada minimal 1 angka';
                                             }
                                             return null;
                                           },

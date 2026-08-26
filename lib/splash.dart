@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'Login/login.dart';
 import 'beranda/beranda.dart';
+import 'terms_and_privacy_consent_page.dart';
 
 class SplashScreen extends StatefulWidget {
   final bool isLoggedIn;
@@ -42,24 +44,36 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     _controller.forward();
 
-    // Delay 2 detik sebelum navigasi ke Beranda/Login
-    Timer(const Duration(seconds: 2), () {
-      if (mounted) {
-        Widget targetPage = widget.isLoggedIn && widget.userRole != 'admin'
+    // Delay 2 detik sebelum navigasi
+    Timer(const Duration(seconds: 2), () async {
+      if (!mounted) return;
+      final prefs = await SharedPreferences.getInstance();
+      final bool hasAcceptedTerms = prefs.getBool('has_accepted_terms_v1') ?? false;
+
+      if (!mounted) return;
+
+      Widget targetPage;
+      if (!hasAcceptedTerms) {
+        targetPage = TermsAndPrivacyConsentPage(
+          isLoggedIn: widget.isLoggedIn,
+          userRole: widget.userRole,
+        );
+      } else {
+        targetPage = widget.isLoggedIn && widget.userRole != 'admin'
             ? const BerandaPage()
             : const LoginPage();
-
-        Navigator.pushReplacement(
-          context,
-          PageRouteBuilder(
-            pageBuilder: (context, animation, secondaryAnimation) => targetPage,
-            transitionsBuilder: (context, animation, secondaryAnimation, child) {
-              return FadeTransition(opacity: animation, child: child);
-            },
-            transitionDuration: const Duration(milliseconds: 600),
-          ),
-        );
       }
+
+      Navigator.pushReplacement(
+        context,
+        PageRouteBuilder(
+          pageBuilder: (context, animation, secondaryAnimation) => targetPage,
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+          transitionDuration: const Duration(milliseconds: 600),
+        ),
+      );
     });
   }
 

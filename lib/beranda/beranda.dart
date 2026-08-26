@@ -36,7 +36,7 @@ class _BerandaPageState extends State<BerandaPage> {
 
   // ─── Filter bulan & tahun dinamis ──────────────────────────────
   int _selectedMonth = DateTime.now().month;
-  final int _selectedYear = DateTime.now().year;
+  int _selectedYear = DateTime.now().year;
 
   final List<String> _indoMonthsFull = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -369,9 +369,12 @@ class _BerandaPageState extends State<BerandaPage> {
   Future<void> _loadAIChatHistory() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final String? historyJson = prefs.getString('ai_chat_history');
-      if (historyJson != null && historyJson.isNotEmpty) {
-        final List<dynamic> decoded = jsonDecode(historyJson);
+      final String? stored = prefs.getString('ai_chat_history');
+      if (stored != null && stored.isNotEmpty) {
+        // [SECURITY] Dekripsi data chat lokal terenkripsi AES-256 (fallback otomatis jika plain)
+        String? decrypted = await ApiService.decryptTransactions(stored);
+        final String jsonToDecode = decrypted ?? stored;
+        final List<dynamic> decoded = jsonDecode(jsonToDecode);
         setState(() {
           _aiChatMessages.clear();
           _aiChatMessages.addAll(decoded.map((item) {
@@ -415,9 +418,13 @@ class _BerandaPageState extends State<BerandaPage> {
         }
         return map;
       }).toList();
-      await prefs.setString('ai_chat_history', jsonEncode(serializableList));
 
-      // Synchronize with Database Backend (Permanen)
+      // [SECURITY] Enkripsi pesan chat sebelum disimpan ke SharedPreferences (AES-256 Keystore)
+      final String jsonStr = jsonEncode(serializableList);
+      final String encrypted = await ApiService.encryptTransactions(jsonStr);
+      await prefs.setString('ai_chat_history', encrypted);
+
+      // Synchronize with Database Backend (Permanen & Enkripsi Server)
       String title = 'Konsultasi AI';
       for (var msg in _aiChatMessages) {
         if (msg['sender'] == 'user' && msg['text'] != null && (msg['text'] as String).trim().isNotEmpty) {
@@ -539,6 +546,7 @@ class _BerandaPageState extends State<BerandaPage> {
                                   },
                                 ),
                               IconButton(
+                                tooltip: 'Tutup',
                                 icon: Icon(Icons.close, color: textColor),
                                 onPressed: () => Navigator.pop(context),
                               ),
@@ -549,7 +557,48 @@ class _BerandaPageState extends State<BerandaPage> {
                       const SizedBox(height: 12),
                       Expanded(
                         child: snapshot.connectionState == ConnectionState.waiting
-                            ? const Center(child: CircularProgressIndicator())
+                            ? ListView.builder(
+                                itemCount: 5,
+                                itemBuilder: (context, index) => Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 36, height: 36,
+                                        decoration: BoxDecoration(
+                                          color: isDarkMode ? const Color(0xFF1F355A) : Colors.grey.shade200,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Container(
+                                              height: 12,
+                                              width: double.infinity,
+                                              decoration: BoxDecoration(
+                                                color: isDarkMode ? const Color(0xFF1F355A) : Colors.grey.shade200,
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Container(
+                                              height: 10,
+                                              width: 120,
+                                              decoration: BoxDecoration(
+                                                color: isDarkMode ? const Color(0xFF1A2E4A) : Colors.grey.shade100,
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
                             : histories.isEmpty
                                 ? Center(
                                     child: Text(
@@ -936,11 +985,11 @@ class _BerandaPageState extends State<BerandaPage> {
     double multiplier = 1;
     if (amountClean.contains('juta') || amountClean.contains('jt')) {
       multiplier = 1000000;
-    } else if (amountClean.contains('ribu') || amountClean.contains('rb')) {
+    } else if (amountClean.contains('ribu') || amountClean.contains('rb') || amountClean.contains('k')) {
       multiplier = 1000;
     }
 
-    final String numericOnly = amountClean.replaceAll(RegExp(r'[a-z\s]+'), '').replaceAll(',', '.');
+    final numericOnly = amountClean.replaceAll(RegExp(r'[a-z\s]+'), '').replaceAll(',', '.');
     final double? numVal = double.tryParse(numericOnly);
     if (numVal != null && numVal > 0) {
       return numVal * multiplier;
@@ -953,6 +1002,34 @@ class _BerandaPageState extends State<BerandaPage> {
       RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), 
       (m) => '${m[1]}.'
     );
+  }
+
+  // ─── Deteksi Intent Konsultasi / Saran Pembelian ─────────────────────
+  bool _isConsultationIntent(String text) {
+    final t = text.toLowerCase().trim();
+    if (t.isEmpty) return false;
+
+    final consultationPhrases = [
+      'mau beli', 'pengen beli', 'ingin beli', 'rencana beli', 'berencana beli',
+      'boleh beli', 'boleh ngga', 'boleh gak', 'boleh tidak', 'bisa beli',
+      'mau po', 'pengen po', 'ingin po', 'rencana po', 'boleh po', 'bisa po',
+      'mau pre order', 'pengen pre order', 'mau preorder', 'boleh preorder',
+      'gimana menurut', 'menurut anda', 'menurut kamu', 'menurutmu', 'menurut kalian',
+      'kira kira', 'kira-kira', 'saran', 'rekomendasi', 'apakah cukup', 'apakah aman',
+      'apakah boleh', 'apakah worth', 'worth it', 'layak beli', 'pertimbangan',
+      'konsultasi', 'bagusan mana', 'lebih baik', 'analisis', 'analisa', 'evaluasi',
+      'minta pendapat', 'pendapatmu', 'pendapat anda'
+    ];
+
+    if (consultationPhrases.any((phrase) => t.contains(phrase))) {
+      return true;
+    }
+
+    if (t.endsWith('?') && (t.contains('beli') || t.contains('harga') || t.contains('gimana') || t.contains('apakah') || t.contains('punya') || t.contains('po') || t.contains('pre order') || t.contains('preorder'))) {
+      return true;
+    }
+
+    return false;
   }
 
   Future<void> _handleUserMessage({
@@ -993,104 +1070,166 @@ class _BerandaPageState extends State<BerandaPage> {
         base64Image = base64.encode(bytes);
       }
 
+      final String humanPersonaPrompt =
+          "PERAN & GAYA BICARA:\n"
+          "Kamu adalah 'Asisten Keuangan M-Walletku' yang santun, profesional, penuh empati, dan suportif layaknya konsultan keuangan pribadi manusia asli.\n"
+          "ATURAN WAJIB:\n"
+          "1. JANGAN PERNAH gunakan judul kaku seperti '## Summary', '## Key Insights', atau '## Analisis'.\n"
+          "2. Gunakan bahasa Indonesia percakapan yang mengalir natural, jelas, bersahabat, dan langsung ke poin utama.\n"
+          "3. Berikan saran realistis dan solutif berdasarkan kondisi saldo serta pengeluaran riil pengguna.\n"
+          "4. JANGAN gunakan emoji/emoticon apa pun agar teks tetap bersih, elegan, dan profesional.\n\n"
+          "[DATA KEUANGAN REAL-TIME PENGGUNA]\n"
+          "• Sisa Saldo: Rp${_formatRupiahMentah(_sisaSaldo)}\n"
+          "• Pemasukan Bulan Ini: Rp${_formatRupiahMentah(_totalPemasukan)}\n"
+          "• Pengeluaran Bulan Ini: Rp${_formatRupiahMentah(_totalPengeluaran)}\n"
+          "• Status Keuangan: ${_totalPemasukan > 0 && _totalPengeluaran > _totalPemasukan ? 'Defisit (Pengeluaran > Pemasukan)' : 'Sehat/Aman'}\n\n"
+          "Pesan Pengguna: $text";
+
       if (_assistantState == 0) {
         _pendingTransactionImagePath = imageToUpload?.path;
-        final parsedResult = await ApiService.parseTransactionWithAI(text, imageBase64: base64Image);
-        
-        final double rawAmount = parsedResult != null && parsedResult['amount'] != null
-            ? (parsedResult['amount'] as num).toDouble()
-            : 0.0;
 
-        final bool isTransactionValid = parsedResult != null &&
-            parsedResult.isNotEmpty &&
-            parsedResult['isTransaction'] != false &&
-            parsedResult['isValid'] != false &&
-            rawAmount > 0;
+        // Cek apakah pesan merupakan konsultasi / minta saran keuangan
+        final bool isConsultation = _isConsultationIntent(text);
 
-        if (isTransactionValid) {
-          final String title = parsedResult['title'] ?? 'Transaksi';
-          final double amount = rawAmount;
-          final bool isExpense = parsedResult['isExpense'] == true || parsedResult['isExpense'] == 'true';
-          final String paymentMethod = parsedResult['paymentMethod'] ?? 'Cash';
-          _pendingTransactionDescription = parsedResult['description'] as String?;
-
-          // Simpan data sementara ke pending state
-          _pendingIncomeAmount = amount;
-          _pendingIncomeTitle = title;
-          _pendingTransactionPaymentMethod = paymentMethod;
-
-          // JIKA GAMBAR DOANG DIKIRIM (tanpa pesan teks)
-          if (text.trim().isEmpty && imageToUpload != null) {
-            _assistantState = 4; // Beralih ke State 4 untuk konfirmasi
-            aiReply = "Saya mendeteksi transaksi sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah transaksi ini masuk ke **Pemasukan** atau **Pengeluaran**?";
-          } else if (!isExpense) {
-            _assistantState = 1;
-            _pendingAllocations = [];
-
-            // Muat target tabungan terbaru pengguna
-            _savingsTargets = await _loadSavingsTargets();
-            
-            String tabunganListStr = "";
-            if (_savingsTargets.isNotEmpty) {
-              tabunganListStr = "Daftar tabungan Anda saat ini:\n";
-              for (int i = 0; i < _savingsTargets.length; i++) {
-                final t = _savingsTargets[i];
-                final name = t['name'] ?? 'Tabungan';
-                final current = (t['currentAmount'] as num?)?.toDouble() ?? 0.0;
-                final target = (t['targetAmount'] as num?)?.toDouble() ?? 0.0;
-                tabunganListStr += "${i + 1}. $name (Terkumpul: Rp${_formatRupiahMentah(current)} / Rp${_formatRupiahMentah(target)})\n";
-              }
-            } else {
-              tabunganListStr = "(Belum ada target tabungan terdaftar)\n";
-            }
-            
-            aiReply = "Saya mencatat Anda menerima pemasukan sebesar Rp${_formatRupiahMentah(amount)} untuk '$title'.\n\nApakah Anda ingin memasukkan/mengalokasikan dana ini ke tabungan?\n\n$tabunganListStr\nCara memilih tabungan:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas 'Tidak' jika ingin menyimpan langsung ke Saldo Utama tanpa alokasi tabungan.";
-          } else {
-            // PENGELUARAN: Langsung simpan otomatis tanpa validasi Ya/Tidak
-            final String desc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
-
-            try {
-              final response = await ApiService.createTransaction(
-                type: 'expense',
-                amount: amount,
-                category: 'Belanja|$title',
-                description: desc,
-                date: DateTime.now().toIso8601String(),
-                imageFile: imageToUpload,
-              );
-
-              if (response['data'] != null) {
-                await _loadAllData();
-                final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
-                final String details = _pendingTransactionDescription != null && _pendingTransactionDescription != 'Dicatat otomatis oleh Asisten AI'
-                    ? "\n\nDetail Belanja:\n$_pendingTransactionDescription"
-                    : "";
-                aiReply = "Pengeluaran sebesar Rp${_formatRupiahMentah(amount)} untuk '$title' via $paymentMethod$hasImageNote telah berhasil disimpan secara otomatis! 💸$details";
-              } else {
-                aiReply = "Gagal menyimpan pengeluaran '$title' ke server. Silakan coba lagi.";
-              }
-            } catch (e) {
-              aiReply = "Gagal menyimpan pengeluaran: $e";
-            }
-
-            _assistantState = 0;
-            _pendingTransactionImagePath = null;
-            _pendingTransactionDescription = null;
-          }
-        } else {
+        if (isConsultation) {
+          // Rute Konsultasi: Berikan jawaban cerdas berbasis konteks saldo & pengeluaran nyata
           final historyList = messages.take(messages.length - 1).toList();
           final trimmedHistory = historyList.length > 6
               ? historyList.sublist(historyList.length - 6)
               : historyList;
-          aiReply = await ApiService.chatWithAI(text, trimmedHistory, imageBase64: base64Image);
+
+          aiReply = await ApiService.chatWithAI(humanPersonaPrompt, trimmedHistory, imageBase64: base64Image);
+        } else {
+          final parsedResult = await ApiService.parseTransactionWithAI(text, imageBase64: base64Image);
+          
+          final double rawAmount = parsedResult != null && parsedResult['amount'] != null
+              ? (parsedResult['amount'] as num).toDouble()
+              : 0.0;
+
+          final bool isTransactionValid = parsedResult != null &&
+              parsedResult.isNotEmpty &&
+              parsedResult['isTransaction'] != false &&
+              parsedResult['isValid'] != false &&
+              rawAmount > 0;
+
+          if (isTransactionValid) {
+            final String title = parsedResult['title'] ?? 'Transaksi';
+            final double amount = rawAmount;
+            
+            // Deteksi jenis transaksi secara presisi (PO & Belanja wajib Expense)
+            final dynamic isExpenseRaw = parsedResult['isExpense'];
+            final dynamic typeRaw = parsedResult['type'];
+            final String titleLower = title.toLowerCase();
+            final bool isIncomeExplicit = typeRaw == 'income' || 
+                typeRaw == 'pemasukan' || 
+                isExpenseRaw == false || 
+                titleLower.contains('gaji') || 
+                titleLower.contains('bonus') || 
+                titleLower.contains('terima uang') || 
+                titleLower.contains('dapat uang') ||
+                titleLower.contains('pemasukan');
+
+            final bool isExpenseKeyword = titleLower.contains('beli') ||
+                titleLower.contains('bayar') ||
+                titleLower.contains('belanja') ||
+                titleLower.contains('po') ||
+                titleLower.contains('pre order') ||
+                titleLower.contains('preorder') ||
+                titleLower.contains('pesan');
+
+            final bool isExpense = isExpenseKeyword || !isIncomeExplicit;
+            final String paymentMethod = parsedResult['paymentMethod'] ?? 'Cash';
+            _pendingTransactionDescription = parsedResult['description'] as String?;
+
+            // Simpan data sementara ke pending state
+            _pendingIncomeAmount = amount;
+            _pendingIncomeTitle = title;
+            _pendingTransactionPaymentMethod = paymentMethod;
+
+            // JIKA GAMBAR DOANG DIKIRIM (tanpa pesan teks)
+            if (text.trim().isEmpty && imageToUpload != null) {
+              _assistantState = 4; // Beralih ke State 4 untuk konfirmasi
+              aiReply = "Dari foto yang kamu kirim, terdeteksi transaksi sebesar **Rp${_formatRupiahMentah(amount)}** untuk '$title'.\n\nAgar pencatatan sesuai, transaksi ini masuk ke **Pengeluaran** atau **Pemasukan**?";
+            } else if (!isExpense) {
+              _assistantState = 1;
+              _pendingAllocations = [];
+
+              // Muat target tabungan terbaru pengguna
+              _savingsTargets = await _loadSavingsTargets();
+              
+              String tabunganListStr = "";
+              if (_savingsTargets.isNotEmpty) {
+                tabunganListStr = "Daftar target tabunganmu saat ini:\n";
+                for (int i = 0; i < _savingsTargets.length; i++) {
+                  final t = _savingsTargets[i];
+                  final name = t['name'] ?? 'Tabungan';
+                  final current = (t['currentAmount'] as num?)?.toDouble() ?? 0.0;
+                  final target = (t['targetAmount'] as num?)?.toDouble() ?? 0.0;
+                  tabunganListStr += "${i + 1}. $name (Terkumpul: Rp${_formatRupiahMentah(current)} / Rp${_formatRupiahMentah(target)})\n";
+                }
+              } else {
+                tabunganListStr = "(Belum ada target tabungan terdaftar)\n";
+              }
+              
+              aiReply = "Pemasukan sebesar **Rp${_formatRupiahMentah(amount)}** untuk '$title' berhasil dicatat.\n\nApakah kamu ingin mengalokasikan sebagian dana ini ke target tabunganmu?\n\n$tabunganListStr\nCara alokasi:\n• Sebutkan nama/nomor tabungan dan nominal (contoh: '2 juta ke Laptop', '1 ke Dana Darurat', atau 'Semua ke 1')\n• Atau balas **'Tidak'** jika ingin langsung disimpan 100% ke Saldo Utama.";
+            } else {
+              // PENGELUARAN: Langsung simpan otomatis tanpa validasi Ya/Tidak
+              final String desc = _pendingTransactionDescription ?? 'Dicatat otomatis oleh Asisten AI';
+
+              try {
+                final response = await ApiService.createTransaction(
+                  type: 'expense',
+                  amount: amount,
+                  category: 'Belanja|$title',
+                  description: desc,
+                  date: DateTime.now().toIso8601String(),
+                  imageFile: imageToUpload,
+                );
+
+                if (response['data'] != null) {
+                  await _loadAllData();
+                  final String hasImageNote = imageToUpload != null ? " beserta foto struk" : "";
+                  final String details = _pendingTransactionDescription != null && _pendingTransactionDescription != 'Dicatat otomatis oleh Asisten AI'
+                      ? "\n\nDetail Belanja:\n$_pendingTransactionDescription"
+                      : "";
+                  
+                  final bool isOverBudget = _totalPemasukan > 0 && (_totalPengeluaran + amount) > _totalPemasukan;
+                  final String contextualAdvice = isOverBudget
+                      ? "\n\nCatatan: Pengeluaran bulan ini sudah melebihi pemasukan, prioritaskan kebutuhan utama terlebih dahulu ya."
+                      : "\n\nCatatan: Sisa saldo dan budget harianmu telah diperbarui.";
+
+                  aiReply = "Pengeluaran sebesar **Rp${_formatRupiahMentah(amount)}** untuk '$title' via $paymentMethod$hasImageNote sudah berhasil dicatat.$details$contextualAdvice";
+                } else {
+                  aiReply = "Maaf, gagal menyimpan pengeluaran '$title' ke server. Silakan coba sebentar lagi.";
+                }
+              } catch (e) {
+                aiReply = "Gagal menyimpan pengeluaran: $e";
+              }
+
+              _assistantState = 0;
+              _pendingTransactionImagePath = null;
+              _pendingTransactionDescription = null;
+            }
+          } else {
+            if (imageToUpload != null && text.trim().isEmpty) {
+              aiReply = "Gambar yang kamu unggah tidak terdeteksi sebagai bukti transaksi, struk belanja, atau invoice pembayaran.\n\nPastikan mengunggah foto struk fisik, mutasi bank, atau bukti transfer yang jelas ya.";
+            } else {
+              final historyList = messages.take(messages.length - 1).toList();
+              final trimmedHistory = historyList.length > 6
+                  ? historyList.sublist(historyList.length - 6)
+                  : historyList;
+              aiReply = await ApiService.chatWithAI(humanPersonaPrompt, trimmedHistory, imageBase64: base64Image);
+            }
+          }
         }
       } else if (_assistantState == 1) {
+
         final textLower = text.toLowerCase().trim();
         if (textLower == 'tidak' || textLower == 'tidak ingin' || textLower == 'no') {
           _assistantState = 2;
           _pendingAllocations = [];
           
-          aiReply = "Baik, pemasukan sebesar Rp${_formatRupiahMentah(_pendingIncomeAmount)} untuk '$_pendingIncomeTitle' akan disimpan tanpa alokasi tabungan.\n\nApakah Anda setuju untuk menyimpan transaksi ini sekarang? (Ya / Tidak)";
+          aiReply = "Baik, pemasukan sebesar **Rp${_formatRupiahMentah(_pendingIncomeAmount)}** untuk '$_pendingIncomeTitle' akan disimpan ke Saldo Utama tanpa alokasi tabungan.\n\nBoleh disimpan sekarang? (Balas **'Ya'** / **'Tidak'**)";
         } else {
           // Pastikan target tabungan terbaru telah dimuat
           if (_savingsTargets.isEmpty) {
@@ -1130,26 +1269,26 @@ class _BerandaPageState extends State<BerandaPage> {
               }
               _pendingNewTargetAmount = targetAmount;
               
-              aiReply = "Target tabungan '$unregisteredTarget' belum terdaftar di aplikasi Anda.\n\nApakah Anda ingin saya membuat target baru '$unregisteredTarget' dengan sasaran Rp${_formatRupiahMentah(_pendingNewTargetAmount)}? (Ya / Tidak)";
+              aiReply = "Target tabungan '$unregisteredTarget' belum ada di daftarmu.\n\nMau dibuatkan target baru **'$unregisteredTarget'** dengan sasaran **Rp${_formatRupiahMentah(_pendingNewTargetAmount)}**? (Balas **'Ya'** / **'Tidak'**)";
             } else {
               double totalAllocated = allocations.fold(0.0, (sum, item) => sum + item.amount);
               double remainingIncome = _pendingIncomeAmount - totalAllocated;
               
               if (remainingIncome < 0) {
-                aiReply = "Total alokasi (Rp${_formatRupiahMentah(totalAllocated)}) melebihi nominal pemasukan Anda (Rp${_formatRupiahMentah(_pendingIncomeAmount)}).\n\nSilakan sesuaikan alokasi kembali atau balas 'Tidak' untuk menyimpan tanpa alokasi.";
+                aiReply = "Total alokasi (Rp${_formatRupiahMentah(totalAllocated)}) melebihi nominal pemasukanmu (Rp${_formatRupiahMentah(_pendingIncomeAmount)}).\n\nSilakan sesuaikan alokasi kembali, atau balas **'Tidak'** untuk menyimpan langsung tanpa alokasi.";
               } else {
                 _assistantState = 2;
                 
-                String allocSummary = "Saya mencatat rincian alokasi:\n";
+                String allocSummary = "Rincian alokasi sudah disiapkan:\n";
                 for (var alloc in allocations) {
                   allocSummary += "• ${alloc.targetName}: Rp${_formatRupiahMentah(alloc.amount)}\n";
                 }
-                allocSummary += "\nSisa pemasukan yang didepositokan ke saldo utama: Rp${_formatRupiahMentah(remainingIncome)}.\n\nApakah Anda setuju untuk menyimpan data ini? (Ya / Tidak)";
+                allocSummary += "\nSisa pemasukan yang masuk ke Saldo Utama: **Rp${_formatRupiahMentah(remainingIncome)}**.\n\nBoleh disimpan sekarang? (Balas **'Ya'** / **'Tidak'**)";
                 aiReply = allocSummary;
               }
             }
           } else {
-            aiReply = "Maaf, saya tidak mengerti pilihan tabungan Anda. Silakan sebutkan nama atau nomor tabungan (contoh: '2 juta ke Laptop' atau '1 ke Dana Darurat').\n\nAtau balas 'Tidak' jika ingin menyimpan pemasukan tanpa alokasi.";
+            aiReply = "Maaf, pilihan tabungan belum terbaca. Sebutkan nama atau nomor tabungan (contoh: '2 juta ke Laptop' atau '1 ke Dana Darurat').\n\nAtau balas **'Tidak'** jika ingin simpan tanpa alokasi.";
           }
         }
       } else if (_assistantState == 2) {
@@ -1157,7 +1296,7 @@ class _BerandaPageState extends State<BerandaPage> {
         if (textLower == 'ya' || textLower == 'setuju' || textLower == 'ok' || textLower == 'yes') {
           final bool success = await _saveIncomeAndAllocations();
           if (success) {
-            aiReply = "Transaksi berhasil disimpan ke server dan data lokal Anda telah diperbarui! 🚀";
+            aiReply = "Pemasukan dan alokasi tabunganmu sudah berhasil disimpan ke sistem. Terima kasih sudah konsisten mencatat keuangan!";
           } else {
             aiReply = "Gagal menyimpan transaksi ke database server. Pastikan koneksi internet aktif dan coba lagi.";
           }
@@ -1165,12 +1304,12 @@ class _BerandaPageState extends State<BerandaPage> {
           _pendingTransactionImagePath = null;
           _pendingTransactionDescription = null;
         } else if (textLower == 'tidak' || textLower == 'batal' || textLower == 'no' || textLower == 'cancel') {
-          aiReply = "Transaksi telah dibatalkan secara aman. Ada lagi yang bisa saya bantu?";
+          aiReply = "Pencatatan transaksi ini dibatalkan secara aman. Ada lagi yang ingin dicatat?";
           _assistantState = 0;
           _pendingTransactionImagePath = null;
           _pendingTransactionDescription = null;
         } else {
-          aiReply = "Mohon balas 'Ya' untuk menyimpan atau 'Tidak' untuk membatalkan.";
+          aiReply = "Mohon balas **'Ya'** untuk menyimpan atau **'Tidak'** untuk membatalkan.";
         }
       } else if (_assistantState == 3) {
         final textLower = text.toLowerCase().trim();
@@ -1182,17 +1321,17 @@ class _BerandaPageState extends State<BerandaPage> {
           
           _assistantState = 2;
           
-          String allocSummary = "Target baru '$_pendingNewTargetName' berhasil dibuat! 🎉\n\nSaya mencatat rincian alokasi:\n";
+          String allocSummary = "Target tabungan baru **'$_pendingNewTargetName'** berhasil dibuat.\n\nRincian alokasi dana:\n";
           for (var alloc in _pendingAllocations) {
             allocSummary += "• ${alloc.targetName}: Rp${_formatRupiahMentah(alloc.amount)}\n";
           }
-          allocSummary += "\nSisa pemasukan yang didepositokan ke saldo utama: Rp${_formatRupiahMentah(remainingIncome)}.\n\nApakah Anda setuju untuk menyimpan data ini? (Ya / Tidak)";
+          allocSummary += "\nSisa pemasukan yang masuk ke Saldo Utama: **Rp${_formatRupiahMentah(remainingIncome)}**.\n\nBoleh disimpan sekarang? (Balas **'Ya'** / **'Tidak'**)";
           aiReply = allocSummary;
         } else if (textLower == 'tidak' || textLower == 'no') {
           _assistantState = 1;
-          aiReply = "Pembuatan target baru dibatalkan.\n\nSilakan tentukan alokasi ke target lain yang sudah ada, atau balas 'Tidak' untuk menyimpan tanpa alokasi.";
+          aiReply = "Pembuatan target baru dibatalkan.\n\nSilakan tentukan alokasi ke target lain yang sudah ada, atau balas **'Tidak'** untuk menyimpan tanpa alokasi.";
         } else {
-          aiReply = "Mohon balas 'Ya' untuk membuat target baru atau 'Tidak' untuk membatalkan.";
+          aiReply = "Mohon balas **'Ya'** untuk membuat target baru atau **'Tidak'** untuk membatalkan.";
         }
       } else if (_assistantState == 4) {
         final textLower = text.toLowerCase().trim();
@@ -1206,7 +1345,7 @@ class _BerandaPageState extends State<BerandaPage> {
           final trimmedHistory = historyList.length > 6
               ? historyList.sublist(historyList.length - 6)
               : historyList;
-          aiReply = await ApiService.chatWithAI(text, trimmedHistory, imageBase64: base64Image);
+          aiReply = await ApiService.chatWithAI(humanPersonaPrompt, trimmedHistory, imageBase64: base64Image);
         } else if (textLower.contains('pemasukan') || textLower.contains('masuk') || textLower.contains('income') || textLower == '1') {
           _assistantState = 1;
           _pendingAllocations = [];
@@ -1215,7 +1354,7 @@ class _BerandaPageState extends State<BerandaPage> {
           
           String tabunganListStr = "";
           if (_savingsTargets.isNotEmpty) {
-            tabunganListStr = "Daftar tabungan Anda saat ini:\n";
+            tabunganListStr = "Daftar target tabunganmu saat ini:\n";
             for (int i = 0; i < _savingsTargets.length; i++) {
               final t = _savingsTargets[i];
               final name = t['name'] ?? 'Tabungan';
@@ -1296,11 +1435,11 @@ class _BerandaPageState extends State<BerandaPage> {
       if (errorMsg.contains('429') || 
           errorMsg.contains('too many requests') || 
           errorMsg.contains('rate limit')) {
-        friendlyMessage = 'Limit penggunaan AI telah tercapai. Silakan tunggu beberapa saat atau upgrade akun Anda. 🤖';
-      } else if (errorMsg.contains('layanan ai') || errorMsg.contains('gagal terhubung')) {
-        friendlyMessage = 'Maaf, server AI sedang mengalami gangguan koneksi. Silakan coba lagi. 🔌';
-      } else if (errorMsg.contains('invalid_argument') || errorMsg.contains('data')) {
-        friendlyMessage = 'Gambar tidak dikenali. Asisten AI hanya memproses gambar terkait keuangan, seperti: struk fisik, bukti transfer, invoice belanja online, atau screenshot riwayat transaksi. Pastikan gambar jelas (maks. 2MB). 📷';
+        friendlyMessage = 'Limit kuota penggunaan AI telah tercapai. Silakan coba beberapa saat lagi atau upgrade akun Anda.';
+      } else if (imageToUpload != null) {
+        friendlyMessage = 'Gambar yang kamu unggah tidak terbaca sebagai bukti transaksi keuangan. Pastikan mengunggah foto struk belanja, mutasi bank, atau bukti transfer yang jelas ya.';
+      } else if (errorMsg.contains('layanan ai') || errorMsg.contains('gagal terhubung') || errorMsg.contains('socketexception') || errorMsg.contains('timed out')) {
+        friendlyMessage = 'Koneksi ke server AI terputus. Pastikan internet aktif dan coba lagi sebentar.';
       }
 
       setStateSheet(() {
@@ -1577,6 +1716,7 @@ class _BerandaPageState extends State<BerandaPage> {
 
     Map<String, dynamic>? aiHeaderData;
     bool isLoadingHeader = true;
+    bool isSending = false;
 
     showModalBottomSheet(
       context: context,
@@ -1625,12 +1765,12 @@ class _BerandaPageState extends State<BerandaPage> {
 
                     _aiChatMessages[0] = {
                       'sender': 'ai',
-                      'text': '$greeting! 😊\n\n'
+                      'text': '$greeting!\n\n'
                           'Posisi keuanganmu hari ini:\n'
                           '• Pengeluaran hari ini: ${formatRupiah(expenseToday)}\n'
                           '• Sisa budget harian: ${formatRupiah(remainingBudget)}\n\n'
-                          '📌 $message\n\n'
-                          'Ada transaksi yang mau dicatat atau dibahas hari ini?'
+                          '$message\n\n'
+                          'Ada transaksi yang ingin dicatat atau dikonsultasikan hari ini?'
                     };
                   }
                 });
@@ -1647,6 +1787,43 @@ class _BerandaPageState extends State<BerandaPage> {
                   );
                 }
               });
+            }
+
+            // Fungsi pengiriman pesan tunggal anti-double-send (Synchronous Lock)
+            Future<void> submitUserMessage([String? customText]) async {
+              if (isSending) return;
+              final text = (customText ?? textController.text).trim();
+              if (text.isEmpty && selectedImage == null) return;
+
+              // 1. Kunci INSTAN secara sinkron sebelum ada jeda asynchronous
+              isSending = true;
+              final imageToUpload = selectedImage;
+              textController.clear();
+              selectedImage = null;
+              setStateSheet(() {});
+
+              try {
+                final hasQuota = await _checkAILimit();
+                if (!hasQuota) {
+                  if (context.mounted) {
+                    _showPremiumModal(context);
+                  }
+                  return;
+                }
+
+                await _handleUserMessage(
+                  text: text,
+                  imageToUpload: imageToUpload,
+                  setStateSheet: setStateSheet,
+                  scrollToBottom: scrollToBottom,
+                  messages: messages,
+                );
+              } finally {
+                setStateSheet(() {
+                  isSending = false;
+                });
+                loadLocalUsage(setStateSheet);
+              }
             }
 
             return Padding(
@@ -1685,6 +1862,7 @@ class _BerandaPageState extends State<BerandaPage> {
                         Row(
                           children: [
                             IconButton(
+                              tooltip: 'Riwayat Percakapan AI',
                               icon: Icon(Icons.menu, color: textColor),
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(),
@@ -1759,6 +1937,25 @@ class _BerandaPageState extends State<BerandaPage> {
                                         ),
                                       ),
                                     ),
+                                    // Info reset quota saat kapasitas habis/menipis
+                                    if (aiUsed <= 0) ...[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        () {
+                                          final now = DateTime.now();
+                                          final midnight = DateTime(now.year, now.month, now.day + 1);
+                                          final diff = midnight.difference(now);
+                                          final h = diff.inHours;
+                                          final m = diff.inMinutes % 60;
+                                          return 'Reset dalam ${h}j ${m}m';
+                                        }(),
+                                        style: const TextStyle(
+                                          fontSize: 9,
+                                          color: Colors.redAccent,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
                                   ]
                               ],
                             ),
@@ -1831,59 +2028,113 @@ class _BerandaPageState extends State<BerandaPage> {
                           final msg = messages[index - 1];
                           final bool isAI = msg['sender'] == 'ai';
                           final File? imgFile = msg['image'] as File?;
-                          return Align(
-                            alignment: isAI ? Alignment.centerLeft : Alignment.centerRight,
-                            child: Container(
-                              margin: const EdgeInsets.symmetric(vertical: 6),
-                              padding: const EdgeInsets.all(10),
-                              constraints: BoxConstraints(
-                                maxWidth: MediaQuery.of(context).size.width * 0.75,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isAI
-                                    ? (isDarkMode ? const Color(0xFF0B1528) : Colors.grey.shade100)
-                                    : (isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C)),
-                                borderRadius: BorderRadius.only(
-                                  topLeft: const Radius.circular(16),
-                                  topRight: const Radius.circular(16),
-                                  bottomLeft: Radius.circular(isAI ? 4 : 16),
-                                  bottomRight: Radius.circular(isAI ? 16 : 4),
+
+                          // Suggestion chips muncul hanya di bawah pesan pertama AI
+                          final bool isFirstAiMessage = index == 1 && isAI && messages.length == 1;
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Align(
+                                alignment: isAI ? Alignment.centerLeft : Alignment.centerRight,
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(vertical: 6),
+                                  padding: const EdgeInsets.all(10),
+                                  constraints: BoxConstraints(
+                                    maxWidth: MediaQuery.of(context).size.width * 0.75,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isAI
+                                        ? (isDarkMode ? const Color(0xFF0B1528) : Colors.grey.shade100)
+                                        : (isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C)),
+                                    borderRadius: BorderRadius.only(
+                                      topLeft: const Radius.circular(16),
+                                      topRight: const Radius.circular(16),
+                                      bottomLeft: Radius.circular(isAI ? 4 : 16),
+                                      bottomRight: Radius.circular(isAI ? 16 : 4),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (imgFile != null) ...[
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(10),
+                                          child: Image.file(
+                                            imgFile,
+                                            width: 160,
+                                            height: 120,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                        if (msg['text'] != null && (msg['text'] as String).isNotEmpty)
+                                          const SizedBox(height: 6),
+                                      ],
+                                      if (msg['text'] != null && (msg['text'] as String).isNotEmpty)
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                          child: Text(
+                                            msg['text'] ?? '',
+                                            style: TextStyle(
+                                              color: isAI
+                                                  ? (isDarkMode ? Colors.white : Colors.black87)
+                                                  : Colors.white,
+                                              fontSize: 13,
+                                              height: 1.4,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (imgFile != null) ...[
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: Image.file(
-                                        imgFile,
-                                        width: 160,
-                                        height: 120,
-                                        fit: BoxFit.cover,
-                                      ),
-                                    ),
-                                    if (msg['text'] != null && (msg['text'] as String).isNotEmpty)
-                                      const SizedBox(height: 6),
-                                  ],
-                                  if (msg['text'] != null && (msg['text'] as String).isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                      child: Text(
-                                        msg['text'] ?? '',
-                                        style: TextStyle(
-                                          color: isAI
-                                              ? (isDarkMode ? Colors.white : Colors.black87)
-                                              : Colors.white,
-                                          fontSize: 13,
-                                          height: 1.4,
+                              // Suggestion chips setelah pesan pembuka AI
+                              if (isFirstAiMessage) ...[
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    'Analisis bulan ini',
+                                    'Boleh beli sesuatu?',
+                                    'Alokasikan gajimu',
+                                    'Tambah target tabungan',
+                                  ].map((chip) {
+                                    return GestureDetector(
+                                      onTap: () {
+                                        submitUserMessage(chip);
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: isDarkMode
+                                              ? const Color(0xFF1F355A)
+                                              : const Color(0xFF03254C).withAlpha(12),
+                                          borderRadius: BorderRadius.circular(20),
+                                          border: Border.all(
+                                            color: isDarkMode
+                                                ? const Color(0xFF3498DB).withAlpha(80)
+                                                : const Color(0xFF03254C).withAlpha(40),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          chip,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: isDarkMode
+                                                ? const Color(0xFF3498DB)
+                                                : const Color(0xFF03254C),
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                ],
-                              ),
-                            ),
+                                    );
+                                  }).toList(),
+                                ),
+                                const SizedBox(height: 6),
+                              ],
+                            ],
                           );
                         },
                       ),
@@ -1950,7 +2201,7 @@ class _BerandaPageState extends State<BerandaPage> {
                                   ? 'Foto terpilih! Tanya "Boleh beli ngga?"...'
                                   : "Tanya AI: 'Aku mau beli laptop Rp8jt, boleh ngga?'...",
                               hintStyle: TextStyle(color: hintColor, fontSize: 12),
-                              counterText: "", // Menyembunyikan counter default agar visual rapi
+                              counterText: "",
                               filled: true,
                               fillColor: isDarkMode ? const Color(0xFF0B1528) : Colors.white,
                               enabledBorder: OutlineInputBorder(
@@ -1972,62 +2223,30 @@ class _BerandaPageState extends State<BerandaPage> {
                               ),
                             ),
                             style: TextStyle(color: textColor, fontSize: 13),
-                             onSubmitted: (val) async {
-                               final text = textController.text.trim();
-                               if (text.isEmpty && selectedImage == null) return;
-                               final hasQuota = await _checkAILimit();
-                               if (!hasQuota) {
-                                 if (!context.mounted) return;
-                                 _showPremiumModal(context);
-                                 return;
-                               }
-                               final imageToUpload = selectedImage;
-                               setStateSheet(() {
-                                 textController.clear();
-                                 selectedImage = null;
-                               });
-                               await _handleUserMessage(
-                                 text: text,
-                                 imageToUpload: imageToUpload,
-                                 setStateSheet: setStateSheet,
-                                 scrollToBottom: scrollToBottom,
-                                 messages: messages,
-                               );
-                               loadLocalUsage(setStateSheet);
-                             },
+                            onSubmitted: (_) => submitUserMessage(),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Container(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C),
+                            color: isSending
+                                ? (isDarkMode ? Colors.white24 : Colors.grey.shade400)
+                                : (isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C)),
                           ),
                           child: IconButton(
-                            icon: const Icon(Icons.send_rounded, color: Colors.white),
-                            onPressed: () async {
-                              final text = textController.text.trim();
-                              if (text.isEmpty && selectedImage == null) return;
-                              final hasQuota = await _checkAILimit();
-                              if (!hasQuota) {
-                                if (!context.mounted) return;
-                                _showPremiumModal(context);
-                                return;
-                              }
-                              final imageToUpload = selectedImage;
-                              setStateSheet(() {
-                                textController.clear();
-                                selectedImage = null;
-                              });
-                              await _handleUserMessage(
-                                text: text,
-                                imageToUpload: imageToUpload,
-                                setStateSheet: setStateSheet,
-                                scrollToBottom: scrollToBottom,
-                                messages: messages,
-                              );
-                              loadLocalUsage(setStateSheet);
-                            },
+                            tooltip: isSending ? 'Sedang Memproses...' : 'Kirim Pesan',
+                            icon: isSending
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.send_rounded, color: Colors.white),
+                            onPressed: isSending ? null : submitUserMessage,
                           ),
                         ),
                       ],
@@ -2822,87 +3041,124 @@ class _BerandaPageState extends State<BerandaPage> {
                             Column(
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
-                                PopupMenuButton<int>(
-                                     offset: const Offset(0, 35),
-                                     color: isDarkMode ? const Color(0xFF1B2A47) : Colors.white,
-                                     shape: RoundedRectangleBorder(
-                                       borderRadius: BorderRadius.circular(16),
-                                       side: BorderSide(
-                                         color: isDarkMode ? Colors.white.withAlpha(20) : Colors.black12,
-                                         width: 1,
-                                       ),
-                                     ),
-                                     elevation: 8,
-                                     onSelected: (month) {
-                                       setState(() {
-                                         _selectedMonth = month;
-                                       });
-                                       _loadAllData(); // Reload data sesuai bulan terpilih
-                                     },
-                                     itemBuilder: (context) {
-                                       final List<PopupMenuEntry<int>> items = [];
-                                       items.add(
-                                         PopupMenuItem<int>(
-                                           value: 0,
-                                           child: Text(
-                                             'Semua Bulan $_selectedYear',
-                                             style: TextStyle(
-                                               color: _selectedMonth == 0
-                                                   ? const Color(0xFFE25822)
-                                                   : (isDarkMode ? Colors.white : Colors.black87),
-                                               fontWeight: _selectedMonth == 0
-                                                   ? FontWeight.bold
-                                                   : FontWeight.normal,
-                                               fontSize: 13,
-                                             ),
+                                // Navigasi tahun ← YYYY →
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () {
+                                        setState(() {
+                                          _selectedYear--;
+                                          _selectedMonth = 0;
+                                        });
+                                        _loadAllData();
+                                      },
+                                      child: const Icon(Icons.chevron_left, color: Colors.white70, size: 18),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    PopupMenuButton<int>(
+                                         offset: const Offset(0, 28),
+                                         color: isDarkMode ? const Color(0xFF1B2A47) : Colors.white,
+                                         shape: RoundedRectangleBorder(
+                                           borderRadius: BorderRadius.circular(16),
+                                           side: BorderSide(
+                                             color: isDarkMode ? Colors.white.withAlpha(20) : Colors.black12,
+                                             width: 1,
                                            ),
                                          ),
-                                       );
-                                       items.addAll(
-                                         List.generate(12, (index) {
-                                           final m = index + 1;
-                                           return PopupMenuItem<int>(
-                                             value: m,
-                                             child: Text(
-                                               '${_indoMonthsFull[index]} $_selectedYear',
-                                               style: TextStyle(
-                                                 color: _selectedMonth == m
-                                                     ? const Color(0xFFE25822)
-                                                     : (isDarkMode ? Colors.white : Colors.black87),
-                                                 fontWeight: _selectedMonth == m
-                                                     ? FontWeight.bold
-                                                     : FontWeight.normal,
-                                                 fontSize: 13,
+                                         elevation: 8,
+                                         onSelected: (month) {
+                                           setState(() {
+                                             _selectedMonth = month;
+                                           });
+                                           _loadAllData();
+                                         },
+                                         itemBuilder: (context) {
+                                           final List<PopupMenuEntry<int>> items = [];
+                                           items.add(
+                                             PopupMenuItem<int>(
+                                               value: 0,
+                                               child: Text(
+                                                 'Semua Bulan $_selectedYear',
+                                                 style: TextStyle(
+                                                   color: _selectedMonth == 0
+                                                       ? const Color(0xFFE25822)
+                                                       : (isDarkMode ? Colors.white : Colors.black87),
+                                                   fontWeight: _selectedMonth == 0
+                                                       ? FontWeight.bold
+                                                       : FontWeight.normal,
+                                                   fontSize: 13,
+                                                 ),
                                                ),
                                              ),
                                            );
-                                         })
-                                       );
-                                       return items;
-                                     },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFE25822),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Text(
-                                            _selectedMonth == 0
-                                                ? 'Semua $_selectedYear'
-                                                : '${_indoMonthsShort[_selectedMonth - 1]} $_selectedYear',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.bold,
-                                            ),
+                                           items.addAll(
+                                             List.generate(12, (index) {
+                                               final m = index + 1;
+                                               return PopupMenuItem<int>(
+                                                 value: m,
+                                                 child: Text(
+                                                   '${_indoMonthsFull[index]} $_selectedYear',
+                                                   style: TextStyle(
+                                                     color: _selectedMonth == m
+                                                         ? const Color(0xFFE25822)
+                                                         : (isDarkMode ? Colors.white : Colors.black87),
+                                                     fontWeight: _selectedMonth == m
+                                                         ? FontWeight.bold
+                                                         : FontWeight.normal,
+                                                     fontSize: 13,
+                                                   ),
+                                                 ),
+                                               );
+                                             })
+                                           );
+                                           return items;
+                                         },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFE25822),
+                                            borderRadius: BorderRadius.circular(8),
                                           ),
-                                          const Icon(Icons.keyboard_arrow_down, color: Colors.white, size: 14),
-                                        ],
+                                          child: Row(
+                                            children: [
+                                              Text(
+                                                _selectedMonth == 0
+                                                    ? 'Semua $_selectedYear'
+                                                    : '${_indoMonthsShort[_selectedMonth - 1]} $_selectedYear',
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                              const Icon(Icons.keyboard_arrow_down, color: Colors.white, size: 14),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    const SizedBox(width: 4),
+                                    GestureDetector(
+                                      onTap: () {
+                                        // Tidak bisa ke tahun masa depan
+                                        if (_selectedYear < DateTime.now().year) {
+                                          setState(() {
+                                            _selectedYear++;
+                                            _selectedMonth = 0;
+                                          });
+                                          _loadAllData();
+                                        }
+                                      },
+                                      child: Icon(
+                                        Icons.chevron_right,
+                                        color: _selectedYear < DateTime.now().year
+                                            ? Colors.white70
+                                            : Colors.white30,
+                                        size: 18,
                                       ),
                                     ),
-                                  ),
+                                  ],
+                                ),
                                 const SizedBox(height: 12),
                                 SizedBox(
                                   width: 120,
@@ -3006,8 +3262,8 @@ class _BerandaPageState extends State<BerandaPage> {
                         icon: Icons.vertical_align_bottom,
                         iconColor: const Color(0xFF2ECC71),
                         bgColor: const Color(0xFF2ECC71).withAlpha(20),
-                        title: 'pemasukan',
-                        value: _formatRupiah(_totalPemasukan),
+                        title: 'Pemasukan',
+                        value: _formatRupiahFull(_totalPemasukan),
                         isDarkMode: isDarkMode,
                       ),
                       const SizedBox(width: 12),
@@ -3016,7 +3272,7 @@ class _BerandaPageState extends State<BerandaPage> {
                         iconColor: const Color(0xFFE74C3C),
                         bgColor: const Color(0xFFE74C3C).withAlpha(20),
                         title: 'Pengeluaran',
-                        value: _formatRupiah(_totalPengeluaran),
+                        value: _formatRupiahFull(_totalPengeluaran),
                         isDarkMode: isDarkMode,
                       ),
                       const SizedBox(width: 12),
@@ -3025,7 +3281,7 @@ class _BerandaPageState extends State<BerandaPage> {
                         iconColor: const Color(0xFF3498DB),
                         bgColor: const Color(0xFF3498DB).withAlpha(20),
                         title: 'Sisa Saldo',
-                        value: _formatRupiah(_sisaSaldo.abs()),
+                        value: _formatRupiahFull(_sisaSaldo.abs()),
                         isDarkMode: isDarkMode,
                       ),
                     ],
@@ -3100,160 +3356,356 @@ class _BerandaPageState extends State<BerandaPage> {
                     padding: EdgeInsets.symmetric(
                       horizontal: ResponsiveHelper.horizontalPadding(context),
                     ),
-                    child: _recentExpenses.isEmpty
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
-                            decoration: BoxDecoration(
-                              color: cardBgColor,
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 60,
-                                  height: 60,
-                                  decoration: BoxDecoration(
-                                    color: isDarkMode
-                                        ? const Color(0xFF1F355A)
-                                        : const Color(0xFFF0F5FF),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.receipt_long_outlined,
-                                    size: 28,
-                                    color: isDarkMode
-                                        ? Colors.grey.shade500
-                                        : Colors.grey.shade400,
-                                  ),
+                    child: _allTransactions.isEmpty
+                        // User baru: belum ada transaksi sama sekali
+                        ? _buildNewUserEmptyState(isDarkMode)
+                        : _recentExpenses.isEmpty
+                            // User lama: ada transaksi, tapi bulan ini tidak ada pengeluaran
+                            ? Container(
+                                padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
+                                decoration: BoxDecoration(
+                                  color: cardBgColor,
+                                  borderRadius: BorderRadius.circular(16),
                                 ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'Belum Ada Pengeluaran',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDarkMode ? Colors.white70 : Colors.black87,
-                                  ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 60,
+                                      height: 60,
+                                      decoration: BoxDecoration(
+                                        color: isDarkMode
+                                            ? const Color(0xFF1F355A)
+                                            : const Color(0xFFF0F5FF),
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        Icons.receipt_long_outlined,
+                                        size: 28,
+                                        color: isDarkMode
+                                            ? Colors.grey.shade500
+                                            : Colors.grey.shade400,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'Belum Ada Pengeluaran',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDarkMode ? Colors.white70 : Colors.black87,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Tidak ada pengeluaran di bulan ini',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey.shade500,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Catat pengeluaran Anda di tab Transaksi',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey.shade500,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
-                            ),
-                          )
-                        : Column(
-                            children: _recentExpenses.map((tx) {
-                              final double amount = (tx['numericAmount'] as num?)?.toDouble() ?? 0;
-                              final Color iconColor = Color(tx['iconColorValue'] as int? ?? 0xFFE74C3C);
-                              final IconData icon = getIconFromCodePoint(
-                                tx['iconCodePoint'] as int? ?? Icons.receipt.codePoint,
-                              );
-                              return ExpandableExpenseItem(
-                                icon: icon,
-                                iconColor: iconColor,
-                                bgColor: iconColor,
-                                title: tx['title'] as String? ?? '-',
-                                time: '${tx['dateGroup'] ?? 'Hari Ini'}, ${tx['time'] ?? ''}',
-                                amount: _formatRupiahFull(amount),
-                                date: tx['date'] as String? ?? '-',
-                                description: tx['description'] as String? ?? 'Tidak ada deskripsi',
-                                totalMonth: _formatRupiahFull(amount),
-                                badgeText: '',
-                                badgeColor: Colors.transparent,
-                                badgeBg: Colors.transparent,
-                                paymentMethod: tx['paymentMethod'] as String? ?? 'Cash',
-                                receiptImageUrl: tx['receiptImageUrl'] as String?,
-                              );
-                            }).toList(),
-                          ),
+                              )
+                            // Ada data: tampilkan list normal
+                            : Column(
+                                children: _recentExpenses.map((tx) {
+                                  final double amount = (tx['numericAmount'] as num?)?.toDouble() ?? 0;
+                                  final Color iconColor = Color(tx['iconColorValue'] as int? ?? 0xFFE74C3C);
+                                  final IconData icon = getIconFromCodePoint(
+                                    tx['iconCodePoint'] as int? ?? Icons.receipt.codePoint,
+                                  );
+                                  return ExpandableExpenseItem(
+                                    icon: icon,
+                                    iconColor: iconColor,
+                                    bgColor: iconColor,
+                                    title: tx['title'] as String? ?? '-',
+                                    time: '${tx['dateGroup'] ?? 'Hari Ini'}, ${tx['time'] ?? ''}',
+                                    amount: _formatRupiahFull(amount),
+                                    date: tx['date'] as String? ?? '-',
+                                    description: tx['description'] as String? ?? 'Tidak ada deskripsi',
+                                    totalMonth: _formatRupiahFull(amount),
+                                    badgeText: '',
+                                    badgeColor: Colors.transparent,
+                                    badgeBg: Colors.transparent,
+                                    paymentMethod: tx['paymentMethod'] as String? ?? 'Cash',
+                                    receiptImageUrl: tx['receiptImageUrl'] as String?,
+                                  );
+                                }).toList(),
+                              ),
                   ),
                   const SizedBox(height: 20),
 
-                  // Perbandingan Bulanan
-                  Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: ResponsiveHelper.horizontalPadding(context),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Text(
-                          'Rekap Bulanan',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: titleColor,
-                          ),
-                        ),
-                        Text(
-                          'Semua Bulan',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey.shade400,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: ResponsiveHelper.horizontalPadding(context),
-                    ),
-                    child: _monthlyData.isEmpty
-                        ? Container(
-                            padding: const EdgeInsets.all(20),
-                            decoration: BoxDecoration(
-                              color: cardBgColor,
-                              borderRadius: BorderRadius.circular(16),
+                  // Rekap Bulanan — hanya tampil jika ada transaksi
+                  if (_allTransactions.isNotEmpty) ...[
+                    // Perbandingan Bulanan
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: ResponsiveHelper.horizontalPadding(context),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text(
+                            'Rekap Bulanan',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: titleColor,
                             ),
-                            child: Center(
-                              child: Text(
-                                'Belum ada data rekap bulan ini',
-                                style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
+                          ),
+                          Text(
+                            'Semua Bulan',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey.shade400,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: ResponsiveHelper.horizontalPadding(context),
+                      ),
+                      child: _monthlyData.isEmpty
+                          ? Container(
+                              padding: const EdgeInsets.all(20),
+                              decoration: BoxDecoration(
+                                color: cardBgColor,
+                                borderRadius: BorderRadius.circular(16),
                               ),
+                              child: Center(
+                                child: Text(
+                                  'Belum ada data rekap bulan ini',
+                                  style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
+                                ),
+                              ),
+                            )
+                          : Column(
+                              children: _monthlyData.map((m) {
+                                final double inc = (m['income'] as double?) ?? 0;
+                                final double exp = (m['expense'] as double?) ?? 0;
+                                final double sisa = (m['sisa'] as double?) ?? 0;
+                                final bool isIrit = sisa >= 0;
+                                final double persen = inc > 0 ? (sisa.abs() / inc * 100) : 0;
+                                return ExpandableComparisonItem(
+                                  month: 'Total ${m['month']}',
+                                  amount: _formatRupiahFull(sisa.abs()),
+                                  totalIncome: _formatRupiahFull(inc),
+                                  totalExpense: _formatRupiahFull(exp),
+                                  transactions: _getTransactionsForMonthLabel(_allTransactions, m['month']),
+                                  badgeText: isIrit
+                                      ? 'Hemat ${persen.toStringAsFixed(0)}%'
+                                      : 'Boros ${persen.toStringAsFixed(0)}%',
+                                  badgeColor: isIrit
+                                      ? const Color(0xFF2ECC71)
+                                      : const Color(0xFFE74C3C),
+                                  badgeBg: isIrit
+                                      ? const Color(0xFF2ECC71).withAlpha(20)
+                                      : const Color(0xFFE74C3C).withAlpha(20),
+                                );
+                              }).toList(),
                             ),
-                          )
-                        : Column(
-                            children: _monthlyData.map((m) {
-                              final double inc = (m['income'] as double?) ?? 0;
-                              final double exp = (m['expense'] as double?) ?? 0;
-                              final double sisa = (m['sisa'] as double?) ?? 0;
-                              final bool isIrit = sisa >= 0;
-                              final double persen = inc > 0 ? (sisa.abs() / inc * 100) : 0;
-                              return ExpandableComparisonItem(
-                                month: 'Total ${m['month']}',
-                                amount: _formatRupiahFull(sisa.abs()),
-                                totalIncome: _formatRupiahFull(inc),
-                                totalExpense: _formatRupiahFull(exp),
-                                transactions: _getTransactionsForMonthLabel(_allTransactions, m['month']),
-                                badgeText: isIrit
-                                    ? 'Hemat ${persen.toStringAsFixed(0)}%'
-                                    : 'Boros ${persen.toStringAsFixed(0)}%',
-                                badgeColor: isIrit
-                                    ? const Color(0xFF2ECC71)
-                                    : const Color(0xFFE74C3C),
-                                badgeBg: isIrit
-                                    ? const Color(0xFF2ECC71).withAlpha(20)
-                                    : const Color(0xFFE74C3C).withAlpha(20),
-                              );
-                            }).toList(),
-                          ),
-                  ),
-                  const SizedBox(height: 30),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 30),
+                  ],
+                  ],
                 ),
               ),
+            ),
+          ),
+        ),
+      ),
+      ],
+    );
+  }
+
+  // ─── EMPTY STATE: User baru yang belum punya transaksi sama sekali ───
+  Widget _buildNewUserEmptyState(bool isDarkMode) {
+    final Color cardBg = isDarkMode ? const Color(0xFF13223C) : Colors.white;
+    final Color subtitleColor = isDarkMode ? Colors.white54 : Colors.grey.shade500;
+    final Color titleColor = isDarkMode ? Colors.white : const Color(0xFF03254C);
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 0, vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 24),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: isDarkMode
+              ? const Color(0xFF1F355A)
+              : const Color(0xFFE8EDF5),
+          width: 1.5,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Ikon wallet dengan gradient
+          Container(
+            width: 80,
+            height: 80,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: isDarkMode
+                    ? [const Color(0xFF1A3A6B), const Color(0xFF0F2347)]
+                    : [const Color(0xFFE8F4FF), const Color(0xFFD0E8FF)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              Icons.wallet_outlined,
+              size: 38,
+              color: isDarkMode
+                  ? const Color(0xFF3498DB)
+                  : const Color(0xFF03254C),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          Text(
+            'Halo, selamat datang! 👋',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: titleColor,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Belum ada catatan keuanganmu.\nYuk mulai catat transaksi pertama!',
+            style: TextStyle(
+              fontSize: 13,
+              color: subtitleColor,
+              height: 1.5,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 24),
+
+          // 3 langkah panduan singkat
+          _buildOnboardingStep(
+            number: '1',
+            icon: Icons.receipt_long_outlined,
+            text: 'Tap tab Transaksi di bawah',
+            isDarkMode: isDarkMode,
+          ),
+          const SizedBox(height: 10),
+          _buildOnboardingStep(
+            number: '2',
+            icon: Icons.edit_note_rounded,
+            text: 'Catat pemasukan atau pengeluaranmu',
+            isDarkMode: isDarkMode,
+          ),
+          const SizedBox(height: 10),
+          _buildOnboardingStep(
+            number: '3',
+            icon: Icons.auto_awesome,
+            text: 'Atau minta AI bantu catat dari chat',
+            isDarkMode: isDarkMode,
+          ),
+          const SizedBox(height: 24),
+
+          // Tombol utama
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: () {
+                setState(() => _currentIndex = 1); // Langsung ke tab Transaksi
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF03254C),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                elevation: 0,
+              ),
+              icon: const Icon(Icons.add, color: Colors.white, size: 18),
+              label: const Text(
+                'Tambah Transaksi Pertama',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // Tombol sekunder
+          TextButton.icon(
+            onPressed: () => _showAIAssistantSheet(context),
+            icon: Icon(
+              Icons.auto_awesome,
+              size: 15,
+              color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF8E44AD),
+            ),
+            label: Text(
+              'Atau gunakan AI Assistant',
+              style: TextStyle(
+                fontSize: 13,
+                color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF8E44AD),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Helper: satu baris langkah onboarding
+  Widget _buildOnboardingStep({
+    required String number,
+    required IconData icon,
+    required String text,
+    required bool isDarkMode,
+  }) {
+    return Row(
+      children: [
+        Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: isDarkMode
+                ? const Color(0xFF1F4068)
+                : const Color(0xFF03254C).withAlpha(15),
+            shape: BoxShape.circle,
+          ),
+          child: Center(
+            child: Text(
+              number,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: isDarkMode ? const Color(0xFF3498DB) : const Color(0xFF03254C),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Icon(
+          icon,
+          size: 16,
+          color: isDarkMode ? Colors.white54 : Colors.grey.shade600,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 13,
+              color: isDarkMode ? Colors.white70 : Colors.black87,
             ),
           ),
         ),
@@ -3532,6 +3984,7 @@ class _BerandaPageState extends State<BerandaPage> {
                   ],
                 ),
                 IconButton(
+                  tooltip: 'Tambah Target Tabungan',
                   icon: const Icon(Icons.add_circle_outline_rounded, color: Colors.white, size: 28),
                   onPressed: () => _showAddTargetDialog(context),
                 ),
@@ -4952,6 +5405,7 @@ class _ExpandableComparisonItemState extends State<ExpandableComparisonItem> {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Tutup',
                     icon: Icon(Icons.close_rounded, color: textColor),
                     onPressed: () => Navigator.pop(context),
                   ),

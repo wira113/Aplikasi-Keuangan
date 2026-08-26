@@ -1371,7 +1371,14 @@ class TransaksiPageState extends State<TransaksiPage> {
                         try {
                           await ApiService.deleteTransaction(targetItem.id!);
                         } catch (e) {
-                          debugPrint("Gagal menghapus transaksi di backend: $e");
+                          debugPrint("Gagal menghapus transaksi di backend (offline): $e");
+                          final prefs = await SharedPreferences.getInstance();
+                          final pending = prefs.getStringList('pending_delete_ids') ?? [];
+                          final idStr = targetItem.id.toString();
+                          if (!pending.contains(idStr)) {
+                            pending.add(idStr);
+                            await prefs.setStringList('pending_delete_ids', pending);
+                          }
                         }
                       }
 

@@ -94,11 +94,6 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
   bool _obscureNew = true;
   bool _obscureConfirm = true;
 
-  // Detail Info Akun Tambahan
-  String _userRole = 'user';
-  String _createdAtStr = '';
-  String _lastLoginAtStr = '';
-
   @override
   void initState() {
     super.initState();
@@ -127,130 +122,241 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
       _avatarType = prefs.getString('profile_avatar_type') ?? 'default';
       _avatarIndex = prefs.getInt('profile_avatar_index') ?? 0;
       _avatarPath = prefs.getString('profile_image_path') ?? '';
-
-      _userRole = prefs.getString('user_role') ?? 'user';
-      _createdAtStr = prefs.getString('user_created_at') ?? 'Hari ini';
-      _lastLoginAtStr = prefs.getString('user_last_login_at') ?? 'Baru saja';
     });
   }
 
   // --- HAPUS AKUN ---
-  Future<void> _deleteAccount() async {
-    // Dialog konfirmasi hapus akun
-    final bool? confirm = await showDialog<bool>(
+  void _deleteAccount() {
+    final bool isDarkMode = isDarkModeNotifier.value;
+    final TextEditingController confirmController = TextEditingController();
+    bool isConfirmEnabled = false;
+
+    showDialog(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: Color(0xFFE74C3C), size: 26),
-            SizedBox(width: 10),
-            Text('Hapus Akun', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-          ],
-        ),
-        content: const Text(
-          'Anda yakin ingin menghapus akun? Semua data transaksi dan profil Anda akan dihapus permanen.',
-          style: TextStyle(fontSize: 14, height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Tidak', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFE74C3C),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            child: const Text('Ya', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              backgroundColor: isDarkMode ? const Color(0xFF13223C) : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Color(0xFFE74C3C),
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Hapus Akun',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Tindakan ini permanen. Semua data akun dan informasi transaksi Anda akan dihapus sepenuhnya.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: isDarkMode ? Colors.white70 : Colors.black87,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  RichText(
+                    text: TextSpan(
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: isDarkMode ? Colors.white : const Color(0xFF03254C),
+                      ),
+                      children: const [
+                        TextSpan(text: 'Ketik '),
+                        TextSpan(
+                          text: '"HAPUS"',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFE74C3C),
+                          ),
+                        ),
+                        TextSpan(text: ' untuk mengonfirmasi:'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: confirmController,
+                    onChanged: (value) {
+                      setDialogState(() {
+                        isConfirmEnabled = value.trim() == 'HAPUS';
+                      });
+                    },
+                    decoration: InputDecoration(
+                      hintText: 'Ketik HAPUS',
+                      hintStyle: TextStyle(
+                        fontSize: 13,
+                        color: isDarkMode ? Colors.white38 : Colors.grey.shade400,
+                      ),
+                      filled: true,
+                      fillColor: isDarkMode ? const Color(0xFF0B1528) : const Color(0xFFF7F9FC),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(
+                          color: isDarkMode ? Colors.white24 : Colors.grey.shade300,
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: const BorderSide(color: Color(0xFFE74C3C), width: 1.5),
+                      ),
+                    ),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: isDarkMode ? Colors.white : Colors.black87,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(
+                    'Batal',
+                    style: TextStyle(
+                      color: isDarkMode ? Colors.white70 : Colors.grey.shade700,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: isConfirmEnabled
+                      ? () async {
+                          Navigator.pop(dialogContext); // Tutup dialog konfirmasi
+
+                          // Tampilkan loading saat menunggu backend
+                          showDialog(
+                            context: context,
+                            barrierDismissible: false,
+                            builder: (_) => const Center(
+                              child: CircularProgressIndicator(
+                                color: Color(0xFFE74C3C),
+                              ),
+                            ),
+                          );
+
+                          try {
+                            // Hapus akun dari database backend dulu, baru clear lokal
+                            await ApiService.deleteAccount();
+
+                            if (!context.mounted) return;
+                            Navigator.pop(context); // Tutup loading
+
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Akun Anda telah berhasil dihapus secara permanen.'),
+                                backgroundColor: Color(0xFFE74C3C),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+
+                            Navigator.pushAndRemoveUntil(
+                              context,
+                              MaterialPageRoute(builder: (context) => const LoginPage()),
+                              (route) => false,
+                            );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            Navigator.pop(context); // Tutup loading
+
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Gagal menghapus akun: ${e.toString().replaceAll("Exception: ", "")}',
+                                ),
+                                backgroundColor: const Color(0xFFE74C3C),
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
+                        }
+                      : null, // Tombol mati jika input bukan 'HAPUS'
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFE74C3C),
+                    disabledBackgroundColor: isDarkMode ? Colors.white12 : Colors.grey.shade300,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    'Hapus Permanen',
+                    style: TextStyle(
+                      color: isConfirmEnabled ? Colors.white : Colors.grey.shade500,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
-
-    if (confirm != true || !mounted) return;
-
-    // Proses hapus akun
-    try {
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const Center(
-          child: CircularProgressIndicator(color: Color(0xFFE74C3C)),
-        ),
-      );
-
-      await ApiService.deleteAccount();
-
-      if (mounted) {
-        Navigator.of(context, rootNavigator: true).pop(); // Tutup loading
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const LoginPage()),
-          (route) => false,
-        );
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Akun berhasil dihapus.'),
-            backgroundColor: Color(0xFF2ECC71),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        Navigator.of(context, rootNavigator: true).pop(); // Tutup loading
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal menghapus akun: $e'),
-            backgroundColor: const Color(0xFFE74C3C),
-          ),
-        );
-      }
-    }
   }
 
   // Proses Simpan Data
   Future<void> _saveChanges() async {
     if (!_formKey.currentState!.validate()) return;
 
-    // Verifikasi password saat ini harus cocok dengan database/SP
-    if (_currentPasswordController.text != _savedPassword) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.error_outline_rounded, color: Colors.white, size: 20),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Password saat ini salah! Perubahan tidak dapat disimpan.',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
+    final bool isChangingPassword = _newPasswordController.text.isNotEmpty;
+
+    // Jika pengguna ingin mengganti password, verifikasi password saat ini
+    if (isChangingPassword) {
+      if (_currentPasswordController.text.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Row(
+              children: [
+                Icon(Icons.error_outline_rounded, color: Colors.white, size: 20),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Masukkan password saat ini untuk mengganti password baru.',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
+            backgroundColor: const Color(0xFFE74C3C),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            elevation: 4,
+            duration: const Duration(seconds: 3),
           ),
-          backgroundColor: const Color(0xFFE74C3C),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          elevation: 4,
-          duration: const Duration(seconds: 3),
-        ),
-      );
-      return;
+        );
+        return;
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
 
-    // Simpan Nama dan Email
+    // Simpan Nama dan Email ke lokal cache
     await prefs.setString('registered_name', _nameController.text.trim());
     await prefs.setString('registered_email', _emailController.text.trim());
     await prefs.setString('user_name', _nameController.text.trim());
@@ -261,10 +367,13 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
     await prefs.setInt('profile_avatar_index', _avatarIndex);
     await prefs.setString('profile_image_path', _avatarPath);
 
-    // Simpan Password baru jika diisi
-    if (_newPasswordController.text.isNotEmpty) {
-      await prefs.setString('registered_password', _newPasswordController.text);
-    }
+    // [SECURITY FIX] Hapus penyimpanan plaintext registered_password di SharedPreferences
+    await prefs.remove('registered_password');
+
+    // Reset controller password setelah berhasil disimpan
+    _currentPasswordController.clear();
+    _newPasswordController.clear();
+    _confirmPasswordController.clear();
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -630,92 +739,14 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
                       },
                       decoration: _buildInputDecoration('Email Anda', fieldColor),
                     ),
-                    const SizedBox(height: 20),
-
-                    // === CARD INFORMASI KEANGGOTAAN & AKTIVITAS ===
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: fieldColor,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: isDarkMode ? const Color(0xFF1E3A5F) : Colors.grey.shade300,
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                'Role Akun:',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: labelColor,
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: _userRole == 'admin'
-                                      ? Colors.purple.withValues(alpha: 0.15)
-                                      : (_userRole == 'premium'
-                                          ? Colors.amber.withValues(alpha: 0.15)
-                                          : Colors.blue.withValues(alpha: 0.15)),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Text(
-                                  _userRole.toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: _userRole == 'admin'
-                                        ? Colors.purple
-                                        : (_userRole == 'premium' ? Colors.amber.shade800 : Colors.blue),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const Divider(height: 20),
-                          Row(
-                            children: [
-                              const Icon(Icons.calendar_today, size: 16, color: Colors.grey),
-                              const SizedBox(width: 8),
-                              Text('Tanggal Daftar: ', style: TextStyle(fontSize: 12, color: labelColor)),
-                              Text(
-                                _createdAtStr.isEmpty ? 'Hari ini' : _createdAtStr,
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textColor),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              const Icon(Icons.access_time, size: 16, color: Colors.grey),
-                              const SizedBox(width: 8),
-                              Text('Login Terbaru: ', style: TextStyle(fontSize: 12, color: labelColor)),
-                              Text(
-                                _lastLoginAtStr.isEmpty ? 'Baru saja' : _lastLoginAtStr,
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textColor),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-
-                    const Divider(height: 40, thickness: 1),
+                    const SizedBox(height: 24),
+                    const Divider(height: 1, thickness: 1),
+                    const SizedBox(height: 24),
 
                     // === PASSWORD SAAT INI (VERIFIKASI KEAMANAN) ===
-                    Row(
-                      children: [
-                        _buildFieldLabel('PASSWORD SAAT INI', labelColor),
-                        const Text(' *', style: TextStyle(color: Colors.red)),
-                      ],
+                    _buildFieldLabel(
+                      'PASSWORD SAAT INI (Wajib jika ubah password)',
+                      labelColor,
                     ),
                     const SizedBox(height: 8),
                     TextFormField(
@@ -723,8 +754,10 @@ class _AkunSayaPageState extends State<AkunSayaPage> {
                       obscureText: _obscureCurrent,
                       style: TextStyle(color: textColor, fontSize: ResponsiveHelper.scaledFont(context, 14)),
                       validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Masukkan password saat ini untuk memverifikasi';
+                        if (_newPasswordController.text.isNotEmpty) {
+                          if (value == null || value.isEmpty) {
+                            return 'Masukkan password saat ini untuk konfirmasi';
+                          }
                         }
                         return null;
                       },

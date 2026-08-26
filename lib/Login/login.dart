@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../beranda/beranda.dart';
 import '../services/api_service.dart';
@@ -22,12 +23,18 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   bool _isObscure = true;
   bool _isLoading = false;
+  bool _rememberMe = false;
 
   // [SECURITY] Rate Limiting — Brute Force Protection
   int _failedAttempts = 0;
   DateTime? _lockoutUntil;
   static const int _maxAttempts = 5;
   static const int _lockoutMinutes = 5;
+
+  // [SEC-04 FIX] Simpan email Remember Me di SecureStorage (terenkripsi), bukan SharedPreferences
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
 
   // [SECURITY] Progressive Delay
   int _delaySeconds = 0;
@@ -116,7 +123,22 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _entranceController.forward();
       _loadLoginSecurityState(); // [F5 FIX] Restore state brute-force dari storage
+      _loadSavedEmail(); // [UX FIX] Restore email jika Remember Me aktif
     });
+  }
+
+  // [SEC-04 FIX] Muat email tersimpan dari SecureStorage (terenkripsi)
+  Future<void> _loadSavedEmail() async {
+    final prefs = await SharedPreferences.getInstance();
+    final bool remember = prefs.getBool('remember_me') ?? false;
+    // Baca dari SecureStorage, bukan SharedPreferences biasa
+    final String? savedEmail = await _secureStorage.read(key: 'remember_me_email');
+    if (remember && savedEmail != null && savedEmail.isNotEmpty && mounted) {
+      setState(() {
+        _rememberMe = true;
+        _emailController.text = savedEmail;
+      });
+    }
   }
 
   // [F5 FIX] Muat state brute-force dari SharedPreferences
@@ -211,6 +233,16 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
         });
         // [F5 FIX] Reset state di storage setelah login sukses
         _saveLoginSecurityState();
+
+        // [SEC-04 FIX] Simpan email ke SecureStorage (terenkripsi), flag remember_me tetap di SharedPreferences
+        final prefs = await SharedPreferences.getInstance();
+        if (_rememberMe) {
+          await _secureStorage.write(key: 'remember_me_email', value: inputEmail);
+          await prefs.setBool('remember_me', true);
+        } else {
+          await _secureStorage.delete(key: 'remember_me_email');
+          await prefs.setBool('remember_me', false);
+        }
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -668,25 +700,63 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                               : const SizedBox.shrink(key: ValueKey('no-error')),
                                         ),
 
-                                        // ── Lupa Password ──
-                                        Align(
-                                          alignment: Alignment.centerRight,
-                                          child: TextButton(
-                                            onPressed: () {
-                                              Navigator.push(context,
-                                                MaterialPageRoute(builder: (_) => const ForgotPasswordPage()));
-                                            },
-                                            style: TextButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        // ── Ingat Saya & Lupa Password ──
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            InkWell(
+                                              borderRadius: BorderRadius.circular(6),
+                                              onTap: () => setState(() => _rememberMe = !_rememberMe),
+                                              child: Padding(
+                                                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    SizedBox(
+                                                      width: 20,
+                                                      height: 20,
+                                                      child: Checkbox(
+                                                        value: _rememberMe,
+                                                        activeColor: const Color(0xFF03254C),
+                                                        shape: RoundedRectangleBorder(
+                                                          borderRadius: BorderRadius.circular(4),
+                                                        ),
+                                                        side: BorderSide(color: Colors.grey.shade400, width: 1.2),
+                                                        onChanged: (val) {
+                                                          setState(() => _rememberMe = val ?? false);
+                                                        },
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Text(
+                                                      'Ingat Saya',
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        color: Colors.grey.shade700,
+                                                        fontWeight: FontWeight.w500,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
                                             ),
-                                            child: const Text(
-                                              'Lupa Password?',
-                                              style: TextStyle(fontSize: 12, color: Colors.black54, fontWeight: FontWeight.w500),
+                                            TextButton(
+                                              onPressed: () {
+                                                Navigator.push(context,
+                                                  MaterialPageRoute(builder: (_) => const ForgotPasswordPage()));
+                                              },
+                                              style: TextButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              child: const Text(
+                                                'Lupa Password?',
+                                                style: TextStyle(fontSize: 12, color: Colors.black54, fontWeight: FontWeight.w500),
+                                              ),
                                             ),
-                                          ),
+                                          ],
                                         ),
-                                        const SizedBox(height: 4),
+                                        const SizedBox(height: 8),
 
                                         // ── Hint lupa password ── (smooth expand/collapse)
                                         AnimatedSize(
@@ -728,10 +798,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                               style: ElevatedButton.styleFrom(
                                                 backgroundColor: _delaySeconds > 0
                                                     ? Colors.grey.shade400
-                                                    : const Color(0xFFD35400),
+                                                    : const Color(0xFF03254C),
                                                 disabledBackgroundColor: _delaySeconds > 0
                                                     ? Colors.grey.shade400
-                                                    : const Color(0xFFD35400).withAlpha(180),
+                                                    : const Color(0xFF03254C).withAlpha(180),
                                                 shape: RoundedRectangleBorder(
                                                   borderRadius: BorderRadius.circular(12),
                                                 ),

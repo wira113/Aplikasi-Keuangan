@@ -12,8 +12,8 @@ import 'social_auth_service.dart';
 class ApiService {
   // IP 10.0.2.2 digunakan oleh Android Emulator untuk mengakses localhost PC host.
   // Jika Anda menggunakan iOS Simulator, Anda dapat menggantinya ke 'http://localhost:8000/api'.
-  // Jika menggunakan HP Fisik asli, ganti ke 'http://<IP-Komputer-Anda>:8000/api'.
-  static const String baseUrl = 'http://103.247.8.88/api';
+  // Menggunakan HTTPS dengan SSL Let's Encrypt (Magic DNS sslip.io)
+  static const String baseUrl = 'https://103-247-8-88.sslip.io/api';
 
   /// Mengirimkan log error Flutter secara otomatis ke Web Log Viewer Backend
   static Future<void> sendFlutterLog({
@@ -34,7 +34,7 @@ class ApiService {
           'message': message,
           'stack_trace': stackTrace ?? '',
           'platform': Platform.operatingSystem,
-          'app_version': '1.0.0',
+          'app_version': '0.0.1 Beta',
           'device_info': {
             'os': Platform.operatingSystem,
             'version': Platform.operatingSystemVersion,
@@ -201,7 +201,14 @@ class ApiService {
       headers['X-Timestamp'] = timestamp;
       headers['X-Signature'] = digest.toString();
     } else {
-      debugPrint('[ApiService] WARNING: HMAC_SECRET not set. Signature skipped.');
+      // [SEC-01 FIX] HMAC_SECRET wajib dikonfigurasi saat build release.
+      // assert() akan throw di debug mode jika secret belum diset.
+      assert(
+        false,
+        'FATAL: HMAC_SECRET belum dikonfigurasi! '
+        'Build dengan: flutter run --dart-define=HMAC_SECRET=<secret>',
+      );
+      debugPrint('[ApiService] ⚠️ WARNING: HMAC_SECRET tidak diset. Request dikirim TANPA signature!');
     }
 
     return headers;
@@ -229,6 +236,20 @@ class ApiService {
     return Exception(message);
   }
 
+  /// [SEC-02 FIX] Decode JSON dari HTTP response secara aman.
+  /// Melempar Exception yang jelas jika server mengembalikan non-JSON
+  /// (misal halaman HTML error 404/500, atau redirect).
+  static dynamic _safeJsonDecode(http.Response response) {
+    final String contentType = response.headers['content-type'] ?? '';
+    if (!contentType.contains('application/json')) {
+      throw Exception(
+        'Server tidak merespons dengan benar (status ${response.statusCode}). '
+        'Periksa koneksi ke server.',
+      );
+    }
+    return jsonDecode(response.body);
+  }
+
   // --- REGISTRASI AKUN BARU ---
   static Future<Map<String, dynamic>> register(
     String name,
@@ -252,7 +273,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 201) {
         return data;
@@ -292,7 +313,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         final prefs = await SharedPreferences.getInstance();
@@ -404,7 +425,7 @@ class ApiService {
           .timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
         if (data is Map && data['data'] != null) {
           return data['data'] as Map<String, dynamic>;
         }
@@ -459,7 +480,7 @@ class ApiService {
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode != 200) {
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
         throw Exception(data['message'] ?? 'Gagal menghapus akun dari server.');
       }
 
@@ -486,7 +507,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return data;
@@ -530,7 +551,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return data;
@@ -561,7 +582,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return data as List<dynamic>;
@@ -611,8 +632,9 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 8));
 
+      // [SEC-02 FIX] Gunakan _safeJsonDecode — guard HTML response sudah terintegrasi
       final Map<String, dynamic> data = Map<String, dynamic>.from(
-        jsonDecode(response.body) as Map,
+        _safeJsonDecode(response) as Map,
       );
 
       if (response.statusCode == 200) {
@@ -651,10 +673,13 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
-        await _saveLoginSession(data);
+        // [BUG-04 FIX] Jangan simpan sesi jika user masih perlu membuat password (registrasi belum selesai)
+        if (data['status'] != 'need_password') {
+          await _saveLoginSession(data);
+        }
         return data;
       } else {
         throw Exception(
@@ -710,7 +735,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         // Laravel paginate mengembalikan list di dalam key 'data'
@@ -732,7 +757,7 @@ class ApiService {
           .get(Uri.parse('$baseUrl/blogs'), headers: await _signedHeaders())
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return data['data'] ?? [];
@@ -760,7 +785,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return Map<String, dynamic>.from(data['data'] as Map);
@@ -850,7 +875,7 @@ class ApiService {
           const Duration(seconds: 30),
         );
         final response = await http.Response.fromStream(streamedResponse);
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
 
         if (response.statusCode == 201 || response.statusCode == 200) {
           return data;
@@ -890,7 +915,7 @@ class ApiService {
           const Duration(seconds: 30),
         );
         final response = await http.Response.fromStream(streamedResponse);
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
         if (response.statusCode == 201 || response.statusCode == 200) {
           return data;
         }
@@ -913,7 +938,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 201 || response.statusCode == 200) {
         return data;
@@ -928,12 +953,39 @@ class ApiService {
   // --- SINKRONISASI DAN SIMPAN KE LOCAL CACHE (SharedPreferences) ---
   static Future<void> syncTransactionsWithLocalStorage() async {
     try {
-      final List<dynamic> apiData = await fetchTransactions();
       final prefs = await SharedPreferences.getInstance();
 
+      // [OFFLINE SYNC FIX] Proses antrean hapus transaksi yang tertunda saat offline
+      final List<String> pendingDeletes =
+          prefs.getStringList('pending_delete_ids') ?? [];
+      if (pendingDeletes.isNotEmpty) {
+        final List<String> remainingDeletes = [];
+        for (final idStr in pendingDeletes) {
+          final int? id = int.tryParse(idStr);
+          if (id != null) {
+            try {
+              await deleteTransaction(id);
+            } catch (_) {
+              remainingDeletes.add(idStr);
+            }
+          }
+        }
+        await prefs.setStringList('pending_delete_ids', remainingDeletes);
+      }
+
+      final List<dynamic> apiData = await fetchTransactions();
+      final List<String> currentPending =
+          prefs.getStringList('pending_delete_ids') ?? [];
+
       if (apiData.isNotEmpty) {
+        // Filter transaksi yang sedang berada di antrean hapus agar tidak muncul kembali
+        final filteredApiData = apiData.where((item) {
+          final itemId = item['id']?.toString();
+          return itemId == null || !currentPending.contains(itemId);
+        }).toList();
+
         // Konversi data dari API Laravel ke struktur model TransactionItem lokal
-        final List<Map<String, dynamic>> convertedList = apiData.map((item) {
+        final List<Map<String, dynamic>> convertedList = filteredApiData.map((item) {
           final double amount = (item['amount'] as num?)?.toDouble() ?? 0.0;
           final String type = item['type'] ?? 'expense';
           final bool isExpense = type == 'expense';
@@ -976,7 +1028,10 @@ class ApiService {
               iconColor = const Color(0xFF3498DB);
             } else if (catLower.contains('belanja') ||
                 catLower.contains('shopping') ||
-                catLower.contains('baju')) {
+                catLower.contains('baju') ||
+                catLower.contains('po') ||
+                catLower.contains('pre order') ||
+                catLower.contains('preorder')) {
               iconData = Icons.shopping_bag;
               iconColor = const Color(0xFF9B59B6);
             } else if (catLower.contains('mobil') ||
@@ -1106,7 +1161,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 5));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return data;
@@ -1131,7 +1186,7 @@ class ApiService {
           .timeout(const Duration(seconds: 5));
 
       if (response.statusCode != 200) {
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
         throw Exception(
           data['message'] ?? 'Gagal menghapus transaksi dari database.',
         );
@@ -1171,7 +1226,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 60));
 
-      final data = jsonDecode(response.body);
+      final data = _safeJsonDecode(response);
 
       if (response.statusCode == 200) {
         return data['reply'] ?? '';
@@ -1189,7 +1244,11 @@ class ApiService {
     String? imageBase64,
   }) async {
     try {
-      final Map<String, dynamic> bodyMap = {'text': text};
+      final String safeText = text.trim().isEmpty && imageBase64 != null
+          ? 'Tolong ekstrak data transaksi dari bukti/struk ini (nominal, nama toko/transaksi, kategori, jenis pemasukan/pengeluaran).'
+          : text;
+
+      final Map<String, dynamic> bodyMap = {'text': safeText};
 
       if (imageBase64 != null) {
         bodyMap['image_base64'] = imageBase64;
@@ -1205,17 +1264,18 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 60));
 
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['data'] != null) {
-        return Map<String, dynamic>.from(data['data'] as Map);
+      if (response.statusCode == 200) {
+        final data = _safeJsonDecode(response);
+        if (data != null && data['data'] != null && data['data'] is Map) {
+          return Map<String, dynamic>.from(data['data'] as Map);
+        }
+        return null;
       } else {
-        throw Exception(
-          data['message'] ?? 'Gagal menganalisis kalimat transaksi.',
-        );
+        return null;
       }
     } catch (e) {
-      throw Exception(e.toString().replaceAll('Exception: ', ''));
+      debugPrint("parseTransactionWithAI error: $e");
+      return null;
     }
   }
 
@@ -1237,7 +1297,7 @@ class ApiService {
             )
             .timeout(const Duration(seconds: 90));
 
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
 
         if (response.statusCode == 200 && data['data'] != null) {
           return Map<String, dynamic>.from(data['data'] as Map);
@@ -1271,7 +1331,7 @@ class ApiService {
           .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
+        final data = _safeJsonDecode(response);
         if (data['status'] == 'success' && data['data'] != null) {
           return List<Map<String, dynamic>>.from(data['data']);
         }
@@ -1331,6 +1391,13 @@ class ApiService {
   }
 
   static Future<bool> updateUserRole(String role) async {
+    // [SEC-03 FIX] Whitelist role yang diizinkan dari sisi client
+    const List<String> allowedRoles = ['user', 'premium'];
+    if (!allowedRoles.contains(role)) {
+      debugPrint('[ApiService] ⚠️ updateUserRole: role tidak valid atau berbahaya: $role');
+      return false;
+    }
+
     try {
       final token = await _getSecureToken();
       if (token == null) return false;

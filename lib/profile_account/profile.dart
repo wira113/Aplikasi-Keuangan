@@ -12,6 +12,7 @@ import '../language(l10n)/app_localizations.dart';
 import 'account.dart'; // Import halaman Akun Saya
 import 'limit_anggaran.dart'; // Import halaman Limit Anggaran
 import 'notifikasi_settings_page.dart';
+import 'about_page.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -282,48 +283,47 @@ class _ProfilePageState extends State<ProfilePage> {
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
                                   
-                                  // Tombol Aksi Simulasi Upgrade/Downgrade
-                                  GestureDetector(
-                                    onTap: () async {
-                                      if (_userRole == 'premium' || _userRole == 'admin') {
-                                        // Manual downgrade untuk keperluan testing
-                                        final prefs = await SharedPreferences.getInstance();
-                                        await prefs.setString('user_role', 'user');
-                                        await prefs.remove('premium_expiry');
-                                        await ApiService.updateUserRole('user');
-                                        setState(() {
-                                          _userRole = 'user';
-                                        });
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            const SnackBar(
-                                              content: Text('Status akun dikembalikan ke: Free (Demo)'),
-                                              backgroundColor: Color(0xFFE25822),
-                                            ),
-                                          );
-                                        }
-                                      } else {
+                                  // Tombol Upgrade (Hanya muncul jika akun masih FREE)
+                                  if (_userRole != 'premium' && _userRole != 'admin') ...[
+                                    const SizedBox(width: 8),
+                                    GestureDetector(
+                                      onTap: () {
                                         _showPremiumPricelistModal(context);
-                                      }
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white.withAlpha(30),
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Text(
-                                        (_userRole == 'premium' || _userRole == 'admin') ? 'Downgrade' : 'Upgrade',
-                                        style: const TextStyle(
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            colors: [Color(0xFFF1C40F), Color(0xFFE67E22)],
+                                          ),
+                                          borderRadius: BorderRadius.circular(12),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: const Color(0xFFF1C40F).withAlpha(80),
+                                              blurRadius: 6,
+                                              offset: const Offset(0, 2),
+                                            ),
+                                          ],
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.arrow_upward_rounded, size: 10, color: Color(0xFF03254C)),
+                                            SizedBox(width: 2),
+                                            Text(
+                                              'Upgrade',
+                                              style: TextStyle(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF03254C),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
                             ],
@@ -474,6 +474,21 @@ class _ProfilePageState extends State<ProfilePage> {
                                 onTap: () {},
                                 isDarkMode: isDarkMode,
                               ),
+                              Divider(height: 1, color: dividerColor, indent: 56),
+                              _buildProfileMenuItem(
+                                icon: Icons.info_outline_rounded,
+                                title: 'Tentang Aplikasi',
+                                subtitle: 'Versi, info pengembang & privasi',
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) => const AboutPage(),
+                                    ),
+                                  );
+                                },
+                                isDarkMode: isDarkMode,
+                              ),
                             ],
                           ),
                         ),
@@ -531,39 +546,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               elevation: 0,
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-
-                            // Tombol Hapus Akun
-                            SizedBox(
-                              width: double.infinity,
-                              height: 48,
-                              child: TextButton.icon(
-                                onPressed: () {
-                                  _showDeleteAccountDialog(context, isDarkMode);
-                                },
-                                icon: const Icon(
-                                  Icons.delete_forever,
-                                  color: Color(0xFFE74C3C),
-                                  size: 20,
-                                ),
-                                label: const Text(
-                                  'Hapus Akun',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFFE74C3C),
-                                  ),
-                                ),
-                                style: TextButton.styleFrom(
-                                  foregroundColor: const Color(0xFFE74C3C),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 30),
+                        ),                            const SizedBox(height: 30),
                           ],
                         ),
                       ),
@@ -573,193 +556,6 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
             ],
           ),
-        );
-      },
-    );
-  }
-
-  // Modal Konfirmasi Hapus Akun dengan Validasi Teks
-  void _showDeleteAccountDialog(BuildContext context, bool isDarkMode) {
-    final TextEditingController confirmController = TextEditingController();
-    bool isConfirmEnabled = false;
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              backgroundColor: isDarkMode ? const Color(0xFF13223C) : Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              title: Row(
-                children: [
-                  const Icon(
-                    Icons.warning_amber_rounded,
-                    color: Color(0xFFE74C3C),
-                    size: 28,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Hapus Akun',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: isDarkMode ? Colors.white : const Color(0xFF03254C),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Tindakan ini permanen. Semua data akun dan informasi transaksi Anda akan dihapus sepenuhnya.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDarkMode ? Colors.white70 : Colors.black87,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  RichText(
-                    text: TextSpan(
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isDarkMode ? Colors.white : const Color(0xFF03254C),
-                      ),
-                      children: const [
-                        TextSpan(text: 'Ketik '),
-                        TextSpan(
-                          text: '"HAPUS"',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFFE74C3C),
-                          ),
-                        ),
-                        TextSpan(text: ' untuk mengonfirmasi:'),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: confirmController,
-                    onChanged: (value) {
-                      setDialogState(() {
-                        isConfirmEnabled = value.trim() == 'HAPUS';
-                      });
-                    },
-                    decoration: InputDecoration(
-                      hintText: 'Ketik HAPUS',
-                      hintStyle: TextStyle(
-                        fontSize: 13,
-                        color: isDarkMode ? Colors.white38 : Colors.grey.shade400,
-                      ),
-                      filled: true,
-                      fillColor: isDarkMode ? const Color(0xFF0B1528) : const Color(0xFFF7F9FC),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(
-                          color: isDarkMode ? Colors.white24 : Colors.grey.shade300,
-                        ),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: const BorderSide(color: Color(0xFFE74C3C), width: 1.5),
-                      ),
-                    ),
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: isDarkMode ? Colors.white : Colors.black87,
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: Text(
-                    'Batal',
-                    style: TextStyle(
-                      color: isDarkMode ? Colors.white70 : Colors.grey.shade700,
-                    ),
-                  ),
-                ),
-                ElevatedButton(
-                  onPressed: isConfirmEnabled
-                      ? () async {
-                          Navigator.pop(dialogContext); // Tutup dialog konfirmasi
-
-                          // Tampilkan loading saat menunggu backend
-                          showDialog(
-                            context: context,
-                            barrierDismissible: false,
-                            builder: (_) => const Center(
-                              child: CircularProgressIndicator(
-                                color: Color(0xFFE74C3C),
-                              ),
-                            ),
-                          );
-
-                          try {
-                            // Hapus akun dari database backend dulu, baru clear lokal
-                            await ApiService.deleteAccount();
-
-                            if (!context.mounted) return;
-                            Navigator.pop(context); // Tutup loading
-
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Akun Anda telah berhasil dihapus secara permanen.'),
-                                backgroundColor: Color(0xFFE74C3C),
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
-
-                            Navigator.pushAndRemoveUntil(
-                              context,
-                              MaterialPageRoute(builder: (context) => const LoginPage()),
-                              (route) => false,
-                            );
-                          } catch (e) {
-                            if (!context.mounted) return;
-                            Navigator.pop(context); // Tutup loading
-
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Gagal menghapus akun: ${e.toString().replaceAll("Exception: ", "")}',
-                                ),
-                                backgroundColor: const Color(0xFFE74C3C),
-                                duration: const Duration(seconds: 3),
-                              ),
-                            );
-                          }
-                        }
-                      : null, // Tombol mati jika input bukan 'HAPUS'
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFE74C3C),
-                    disabledBackgroundColor: isDarkMode ? Colors.white12 : Colors.grey.shade300,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  child: Text(
-                    'Hapus Permanen',
-                    style: TextStyle(
-                      color: isConfirmEnabled ? Colors.white : Colors.grey.shade500,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
         );
       },
     );
